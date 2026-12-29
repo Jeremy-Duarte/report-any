@@ -10,15 +10,24 @@ pnpm add @report-any/core @report-any/frame
 
 ## 2. Configurar `Reporter`
 
+Usa un guard SSR antes de instanciar `LocalStorageSaltAdapter` (Next.js / React SSR):
+
 ```ts
 import {
   DomKeyOnlyRecorder,
   ErrorRecorder,
   HttpWebhookTransport,
+  LocalStorageSaltAdapter,
+  MemorySaltAdapter,
   MemoryStorageAdapter,
   OfflineStorageTransport,
   createReporter,
 } from "@report-any/core";
+
+const saltStorage =
+  typeof globalThis.localStorage !== "undefined"
+    ? new LocalStorageSaltAdapter()
+    : new MemorySaltAdapter();
 
 export const reporter = createReporter({
   app: { name: "react-app", version: "1.0.0", platform: "web" },
@@ -27,6 +36,10 @@ export const reporter = createReporter({
     mode: "key-only",
     key_policy: "data-attr-only",
     unkeyed_behavior: "drop",
+    pseudonymization: {
+      enabled: true,
+      salt_storage: saltStorage,
+    },
   },
   recorders: [new DomKeyOnlyRecorder(), new ErrorRecorder()],
   transport: new OfflineStorageTransport({
