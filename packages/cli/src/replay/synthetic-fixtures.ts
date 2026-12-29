@@ -183,9 +183,18 @@ export function buildReplayPlan(
   const envRoute = report.environment.route;
   let initialUrl: string | null = null;
 
-  const firstStep = report.breadcrumbs[0];
-  const startsWithNavigation =
-    firstStep !== undefined && (firstStep.type === "navigation" || firstStep.action === "route.change");
+  const classifiedSteps = report.breadcrumbs.map((crumb) => classifyStep(crumb, options));
+  const firstStep = classifiedSteps[0];
+  const startsWithNavigation = firstStep !== undefined && firstStep.kind === "navigate";
+  const firstNavIndex = classifiedSteps.findIndex((s) => s.kind === "navigate");
+  const hasAnyNavigation = firstNavIndex !== -1;
+  const firstInteractiveIndex = classifiedSteps.findIndex(
+    (s) => s.kind === "click" || s.kind === "fill" || s.kind === "submit",
+  );
+  const hasInteractiveSteps = firstInteractiveIndex !== -1;
+  const hasInteractiveBeforeFirstNav =
+    hasInteractiveSteps && (!hasAnyNavigation || firstInteractiveIndex < firstNavIndex);
+  const hasBaseUrl = typeof options.base_url === "string" && options.base_url.trim().length > 0;
 
   if (!startsWithNavigation && envRoute) {
     const resolvedRoute = resolveParameterizedRoute(envRoute, options.route_params);
@@ -202,15 +211,38 @@ export function buildReplayPlan(
       url: initialUrl,
       description: `Navegar a ruta inicial ${initialUrl}`,
     });
-  } else if (startsWithNavigation && firstStep.route) {
-    const resolvedRoute = resolveParameterizedRoute(firstStep.route, options.route_params);
-    initialUrl = joinBaseUrl(options.base_url, resolvedRoute);
-  } else if (options.base_url) {
+  } else if (startsWithNavigation) {
+    initialUrl = firstStep.url ?? (hasBaseUrl ? joinBaseUrl(options.base_url, "/") : "/");
+  } else if ((!hasAnyNavigation && (hasInteractiveSteps || hasBaseUrl)) || hasInteractiveBeforeFirstNav) {
+    initialUrl = joinBaseUrl(options.base_url, "/");
+    steps.push({
+      seq: 0,
+      kind: "navigate",
+      action: "route.initial",
+      target_key: "route.initial",
+      target_source: "route",
+      locator: { resolved: true, selector: null, strategy: "data-ra-key" },
+      route: "/",
+      parameterized_route: "/",
+      url: initialUrl,
+      description: `Navegar a URL inicial ${initialUrl}`,
+    });
+  } else if (hasAnyNavigation) {
+    initialUrl = classifiedSteps[firstNavIndex]?.url ?? null;
+  } else if (hasBaseUrl) {
     initialUrl = joinBaseUrl(options.base_url, "/");
   }
 
-  for (const crumb of report.breadcrumbs) {
-    const step = classifyStep(crumb, options);
+  for (const step of classifiedSteps) {
+    const prevStep = steps[steps.length - 1];
+    if (
+      step.kind === "navigate" &&
+      prevStep !== undefined &&
+      prevStep.kind === "navigate" &&
+      prevStep.url === step.url
+    ) {
+      continue;
+    }
     steps.push(step);
     if ((step.kind === "click" || step.kind === "fill" || step.kind === "submit") && !step.locator.resolved) {
       warnings.push(`Paso #${step.seq} (${step.target_key}): ${step.locator.todo_reason ?? "sin locator"}`);

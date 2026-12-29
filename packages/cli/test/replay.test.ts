@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { describe, it } from "node:test";
-import { computeErrorFingerprint } from "@report-any/core";
+import { computeErrorFingerprint, type ReportV1 } from "@report-any/core";
 import { runCli } from "../src/bin.js";
+import { buildReplayPlan } from "../src/replay/synthetic-fixtures.js";
 import { createMemoryIo, loadExampleJson, withTempDir, writeJson } from "./test-helpers.js";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -651,6 +652,152 @@ describe("report-any replay", () => {
     } finally {
       await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       await new Promise<void>((resolve) => appServer.close(() => resolve()));
+    }
+  });
+
+  it("emits an initial navigate step when navigation breadcrumb and environment.route are absent (F-10)", () => {
+    const baseReport: ReportV1 = {
+      schema_version: "1.0",
+      report_id: "550e8400-e29b-41d4-a716-446655440000",
+      created_at: "2026-12-28T21:15:00Z",
+      category: "ui.unexpected_error",
+      app: { name: "demo-app", version: "1.0.0" },
+      breadcrumbs: [
+        {
+          seq: 1,
+          ts: "2026-12-28T21:14:55Z",
+          type: "ui",
+          action: "click",
+          target_key: "checkout.submit_btn",
+          target_source: "data-ra-key",
+        },
+      ],
+      environment: { runtime: "browser" },
+      privacy: { mode: "key-only", scrubber_version: "1.0.0", redaction_count: 0 },
+    };
+
+    const withBase = buildReplayPlan(baseReport, { base_url: "http://127.0.0.1:4173" });
+    assert.equal(withBase.initial_url, "http://127.0.0.1:4173/");
+    assert.equal(withBase.steps.length, 2);
+    assert.equal(withBase.steps[0]?.kind, "navigate");
+    assert.equal(withBase.steps[0]?.url, "http://127.0.0.1:4173/");
+    assert.equal(withBase.steps[1]?.kind, "click");
+
+    const withoutBase = buildReplayPlan(baseReport);
+    assert.equal(withoutBase.initial_url, "/");
+    assert.equal(withoutBase.steps.length, 2);
+    assert.equal(withoutBase.steps[0]?.kind, "navigate");
+    assert.equal(withoutBase.steps[0]?.url, "/");
+    assert.equal(withoutBase.steps[1]?.kind, "click");
+
+    const emptyWithBase = buildReplayPlan(
+      { ...baseReport, breadcrumbs: [] },
+      { base_url: "http://127.0.0.1:4173" },
+    );
+    assert.equal(emptyWithBase.initial_url, "http://127.0.0.1:4173/");
+    assert.equal(emptyWithBase.steps.length, 1);
+    assert.equal(emptyWithBase.steps[0]?.kind, "navigate");
+    assert.equal(emptyWithBase.steps[0]?.url, "http://127.0.0.1:4173/");
+
+    const emptyWithoutBase = buildReplayPlan({ ...baseReport, breadcrumbs: [] });
+    assert.equal(emptyWithoutBase.initial_url, null);
+    assert.equal(emptyWithoutBase.steps.length, 0);
+  });
+
+  it("deduplicates consecutive identical navigate steps while keeping distinct routes (F-10)", () => {
+    const reportSameStart: ReportV1 = {
+      schema_version: "1.0",
+      report_id: "550e8400-e29b-41d4-a716-446655440001",
+      created_at: "2026-12-28T21:15:00Z",
+      category: "ui.unexpected_error",
+      app: { name: "demo-app", version: "1.0.0" },
+      breadcrumbs: [
+        {
+          seq: 1,
+          ts: "2026-12-28T21:14:55Z",
+          type: "navigation",
+          action: "route.change",
+          target_key: "route.checkout",
+          target_source: "route",
+          route: "/checkout",
+        },
+        {
+          seq: 2,
+          ts: "2026-12-28T21:14:56Z",
+          type: "navigation",
+          action: "route.change",
+          target_key: "route.checkout",
+          target_source: "route",
+          route: "/checkout",
+        },
+        {
+          seq: 3,
+          ts: "2026-12-28T21:14:57Z",
+          type: "navigation",
+          action: "route.change",
+          target_key: "route.summary",
+          target_source: "route",
+          route: "/summary",
+        },
+      ],
+      environment: { runtime: "browser", route: "/checkout" },
+      privacy: { mode: "key-only", scrubber_version: "1.0.0", redaction_count: 0 },
+    };
+
+    const plan = buildReplayPlan(reportSameStart, { base_url: "http://127.0.0.1:4173" });
+    const navUrls = plan.steps.filter((s) => s.kind === "navigate").map((s) => s.url);
+    assert.deepEqual(navUrls, [
+      "http://127.0.0.1:4173/checkout",
+      "http://127.0.0.1:4173/summary",
+    ]);
+  });
+
+  it("navigates to base URL before clicking in CDP replay for minimal report without route (F-10)", async () => {
+    const cdp = await startMockCdpServer({});
+    try {
+      await withTempDir(async (dir) => {
+        const reportPath = join(dir, "minimal.json");
+        await writeJson(reportPath, await loadExampleJson("valid-minimal.v1.json"));
+
+        const mem = createMemoryIo(dir);
+        const code = await runCli(
+          [
+            "replay",
+            reportPath,
+            "--base-url",
+            "http://127.0.0.1:4173",
+            "--driver",
+            "cdp",
+            "--cdp-url",
+            cdp.httpUrl,
+            "--format",
+            "json",
+          ],
+          mem.io,
+        );
+        assert.equal(code, 0, mem.getStdout() + mem.getStderr());
+        const out = JSON.parse(mem.getStdout()) as {
+          ok: boolean;
+          executed_steps: number;
+        };
+        assert.equal(out.ok, true);
+        assert.equal(out.executed_steps, 2);
+
+        const navIdx = cdp.commands.findIndex(
+          (c) => c.method === "Page.navigate" && c.params?.url === "http://127.0.0.1:4173/",
+        );
+        const clickIdx = cdp.commands.findIndex(
+          (c) =>
+            c.method === "Runtime.evaluate" &&
+            typeof c.params?.expression === "string" &&
+            c.params.expression.includes("checkout.submit_btn") &&
+            c.params.expression.includes("click()"),
+        );
+        assert.ok(navIdx >= 0, "Expected Page.navigate to base URL /");
+        assert.ok(clickIdx > navIdx, "Expected click evaluation after Page.navigate");
+      });
+    } finally {
+      await cdp.close();
     }
   });
 });
