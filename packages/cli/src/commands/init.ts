@@ -41,18 +41,35 @@ export async function runInitCommand(argv: readonly string[], io: CliIo): Promis
     );
   }
 
+  const hasSrcDir = existsSync(join(targetDir, "src"));
+  const hasSrcLibDir = existsSync(join(targetDir, "src", "lib"));
+  const isSvelteKit =
+    stack.ui_framework === "svelte" &&
+    (stack.evidence.includes("dep:@sveltejs/kit") || hasSrcLibDir);
+  const setupBaseName = stack.has_typescript ? "report-any.setup.ts" : "report-any.setup.mjs";
+  const setupFilename = isSvelteKit
+    ? `src/lib/${setupBaseName}`
+    : hasSrcDir
+      ? `src/${setupBaseName}`
+      : setupBaseName;
+
   const snippet = generateIntegrationSnippet({
     stack: stack.primary_stack,
+    ui_framework: stack.ui_framework,
+    package_manager: stack.package_manager,
+    has_typescript: stack.has_typescript,
+    setup_filename: setupFilename,
+    ui_audit_dir: hasSrcDir ? "src" : ".",
+    is_sveltekit: isSvelteKit,
     privacy_mode: "key-only",
     naming_convention: "snake_case",
   });
 
-  const setupFile = stack.has_typescript ? "report-any.setup.ts" : "report-any.setup.mjs";
   const plannedFiles: Array<{ path: string; content: string; action: "create" | "skip-exists" }> = [
     {
-      path: join(targetDir, setupFile),
+      path: join(targetDir, snippet.setup_filename),
       content: snippet.setup_code,
-      action: existsSync(join(targetDir, setupFile)) ? "skip-exists" : "create",
+      action: existsSync(join(targetDir, snippet.setup_filename)) ? "skip-exists" : "create",
     },
     {
       path: join(targetDir, "report-any.ci-audit.yml"),
