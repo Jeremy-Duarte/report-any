@@ -2,7 +2,9 @@
 
 `@report-any/frame/register` registra `<report-any-frame>` sin necesidad de bundler ni framework. Consulta el demo funcional completo en [examples/vanilla-html/](../../examples/vanilla-html/).
 
-## 1. Marcado HTML
+## 1. Marcado HTML e `importmap` (sin bundler)
+
+Cuando sirves archivos ESM directamente en el navegador sin bundler, el bloque `<script type="importmap">` es **obligatorio** antes del `<script type="module">` para resolver los especificadores `@report-any/core`, `@report-any/frame` y `@report-any/frame/register`.
 
 ```html
 <!doctype html>
@@ -10,6 +12,15 @@
   <head>
     <meta charset="utf-8" />
     <title>Demo report-any</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "@report-any/core": "./node_modules/@report-any/core/dist/src/index.js",
+          "@report-any/frame": "./node_modules/@report-any/frame/dist/src/index.js",
+          "@report-any/frame/register": "./node_modules/@report-any/frame/dist/src/register.js"
+        }
+      }
+    </script>
   </head>
   <body>
     <form data-ra-key="checkout.form">
@@ -23,6 +34,8 @@
   </body>
 </html>
 ```
+
+> **Advertencia de CSP (`script-src 'self'`):** un `<script type="importmap">` inline se bloquea bajo una política estricta `script-src 'self'`. Para usar importmap en producción con CSP estricto debes autorizarlo explícitamente con `'nonce-<valor>'` o un hash `'sha256-<digest>'` (o servir las rutas desde un bundler / imports relativos directos sin importmap inline).
 
 ## 2. Script ESM (`demo.mjs`)
 

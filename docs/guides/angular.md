@@ -8,7 +8,51 @@ En Angular basta con declarar `CUSTOM_ELEMENTS_SCHEMA` en el componente standalo
 pnpm add @report-any/core @report-any/frame
 ```
 
-## 2. Componente standalone
+> **Compatibilidad browser/SSR:** `@report-any/core` ya no importa `node:crypto` (usa Web Crypto API con fallback puro en TypeScript), por lo que el build de Angular **no requiere** `externalDependencies` ni polyfills de Node.
+
+## 2. Inicializar `Reporter` (con guard SSR)
+
+Crea `src/app/report-any.ts` usando un guard SSR para compatibilidad con `@angular/ssr`:
+
+```ts
+import {
+  DomKeyOnlyRecorder,
+  ErrorRecorder,
+  HttpWebhookTransport,
+  LocalStorageSaltAdapter,
+  MemorySaltAdapter,
+  MemoryStorageAdapter,
+  NavigationRecorder,
+  OfflineStorageTransport,
+  createReporter,
+} from "@report-any/core";
+
+const saltStorage =
+  typeof globalThis.localStorage !== "undefined"
+    ? new LocalStorageSaltAdapter()
+    : new MemorySaltAdapter();
+
+export const reporter = createReporter({
+  app: { name: "angular-app", version: "1.0.0", platform: "web" },
+  serialization: { naming_convention: "snake_case", transform_custom_keys: false },
+  privacy: {
+    mode: "key-only",
+    key_policy: "data-attr-only",
+    unkeyed_behavior: "drop",
+    pseudonymization: {
+      enabled: true,
+      salt_storage: saltStorage,
+    },
+  },
+  recorders: [new DomKeyOnlyRecorder(), new NavigationRecorder(), new ErrorRecorder()],
+  transport: new OfflineStorageTransport({
+    inner: new HttpWebhookTransport({ endpoint: "/api/reports" }),
+    storage: new MemoryStorageAdapter(),
+  }),
+});
+```
+
+## 3. Componente standalone
 
 ```ts
 import { AfterViewInit, CUSTOM_ELEMENTS_SCHEMA, Component, ElementRef, OnDestroy, ViewChild } from "@angular/core";
@@ -45,9 +89,9 @@ export class SupportFrameComponent implements AfterViewInit, OnDestroy {
 }
 ```
 
-## 3. Checklist `data-ra-key` en plantillas Angular
+## 4. Checklist `data-ra-key` en plantillas Angular
 
 - Aplica `data-ra-key` estático a botones, enlaces, formularios e inputs relevantes.
 - Nunca enlaces datos personales o valores de usuario en `data-ra-key` (ej. evita `data-ra-key="row-{{user.email}}"`).
 - Marca inputs sensibles sin necesidad de trazabilidad con `data-ra-ignore`.
-- Valida el resultado en CI con `report-any audit --ui src --min-coverage 85`.
+- `report-any audit --ui src --min-coverage 85` escanea tanto archivos `.html` como templates inline en `@Component({ template: ... })` dentro de `.ts`.

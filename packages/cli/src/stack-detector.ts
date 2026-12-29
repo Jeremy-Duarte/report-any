@@ -1,7 +1,42 @@
 import { existsSync } from "node:fs";
-import { readFile, realpath } from "node:fs/promises";
+import { readdir, readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isSubpathInside } from "./args.js";
+
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  ".svelte-kit",
+  ".next",
+  ".nuxt",
+  "coverage",
+]);
+
+async function hasTypeScriptFilesInDir(dir: string): Promise<boolean> {
+  if (!existsSync(dir)) {
+    return false;
+  }
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (IGNORED_DIRS.has(entry.name)) {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (await hasTypeScriptFilesInDir(full)) {
+        return true;
+      }
+    } else if (entry.isFile()) {
+      const lower = entry.name.toLowerCase();
+      if ((lower.endsWith(".ts") || lower.endsWith(".tsx")) && !lower.endsWith(".d.ts")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export type DetectedStackName =
   | "svelte"
@@ -127,6 +162,9 @@ export async function detectProjectStack(
     uiFramework = "svelte";
     stacks.push("svelte");
     evidence.push(svelteCfg ? `config:${svelteCfg}` : "dep:svelte");
+    if (deps.has("@sveltejs/kit")) {
+      evidence.push("dep:@sveltejs/kit");
+    }
   } else if (deps.has("react") || deps.has("react-dom") || deps.has("next")) {
     uiFramework = "react";
     stacks.push("react");
@@ -184,7 +222,14 @@ export async function detectProjectStack(
   }
 
   const primaryStack: DetectedStackName = desktopHost ?? uiFramework ?? "node";
-  const hasTypescript = deps.has("typescript") || hasAny(absDir, ["tsconfig.json"]) !== null;
+  const hasTsConfig = hasAny(absDir, ["tsconfig.json"]) !== null;
+  const hasJsConfig = hasAny(absDir, ["jsconfig.json"]) !== null;
+  const hasTsSourcesInSrc = await hasTypeScriptFilesInDir(join(absDir, "src"));
+  const hasTypescript = hasTsConfig
+    ? true
+    : hasJsConfig
+      ? hasTsSourcesInSrc
+      : deps.has("typescript") || hasTsSourcesInSrc;
   const packageManager = detectPackageManager(absDir, pkg);
   const recommendedPackages =
     primaryStack === "node"
