@@ -38,10 +38,12 @@ export const reporter = createReporter({
 
 ## 3. Enlazar `<report-any-frame>` con `useRef` y `useEffect`
 
+`@report-any/frame` ya exporta `ReportAnyFrameAttributes` y `ReportAnyFrameJSXProps` y aumenta `JSX.IntrinsicElements` / `React.JSX.IntrinsicElements` para React 18 y 19, por lo que no se requiere un archivo `.d.ts` manual en el proyecto consumidor.
+
 ```tsx
 import { useEffect, useRef } from "react";
 import "@report-any/frame/register";
-import type { ReportAnyFrameElement } from "@report-any/frame";
+import type { FrameQueuedEventDetail, ReportAnyFrameElement } from "@report-any/frame";
 import { reporter } from "./report-any";
 
 export function SupportFrame() {
@@ -62,10 +64,16 @@ export function SupportFrame() {
       const detail = (event as CustomEvent<{ report_id: string }>).detail;
       console.info("Reporte enviado:", detail.report_id);
     };
+    const onQueued = (event: Event) => {
+      const detail = (event as CustomEvent<FrameQueuedEventDetail>).detail;
+      console.info("Reporte en cola local:", detail.report_id);
+    };
 
     el.addEventListener("ra:submitted", onSubmitted);
+    el.addEventListener("ra:queued", onQueued);
     return () => {
       el.removeEventListener("ra:submitted", onSubmitted);
+      el.removeEventListener("ra:queued", onQueued);
       reporter.stop();
     };
   }, []);

@@ -4,6 +4,7 @@ import {
   MAX_SANITIZED_NOTE_LENGTH,
   type FrameCategoryOption,
   type FramePreviewSnapshot,
+  type FrameQueuedSummary,
   type FrameReporterLike,
   type FrameSubmissionSummary,
 } from "./controller.js";
@@ -43,6 +44,8 @@ export interface FrameOpenEventDetail {
 export interface FrameErrorEventDetail {
   readonly message: string;
 }
+
+export type FrameQueuedEventDetail = FrameQueuedSummary;
 
 export function isSafeTicketUrl(rawUrl: string | undefined): boolean {
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > 512) {
@@ -339,6 +342,10 @@ export class ReportAnyFrameElement extends BaseHTMLElement {
     }
 
     const current = this.controller.getSnapshot();
+    if (current.state === "queued" && current.queued) {
+      this.dispatchComposedEvent<FrameQueuedEventDetail>("ra:queued", current.queued);
+      return null;
+    }
     if (current.state === "error") {
       this.dispatchComposedEvent<FrameErrorEventDetail>("ra:error", {
         message: current.error_message ?? current.messages.errorSubmissionFailed,
@@ -677,6 +684,23 @@ export class ReportAnyFrameElement extends BaseHTMLElement {
         box.appendChild(this.renderTicketRef(doc, snapshot.submission.ticket_ref));
       }
       body.appendChild(box);
+    } else if (snapshot.state === "queued" && snapshot.queued) {
+      const box = this.createEl(doc, "div", { class: "ra-status-queued", role: "status" });
+      box.appendChild(this.createEl(doc, "p", { class: "ra-status-title" }, messages.queuedTitle));
+      box.appendChild(
+        this.createEl(
+          doc,
+          "p",
+          { class: "ra-status-detail" },
+          `${messages.reportIdLabel}: ${snapshot.queued.report_id}`,
+        ),
+      );
+      if (snapshot.queued.error_message) {
+        box.appendChild(
+          this.createEl(doc, "p", { class: "ra-status-detail" }, snapshot.queued.error_message),
+        );
+      }
+      body.appendChild(box);
     } else {
       if (snapshot.state === "error" && snapshot.error_message) {
         const errBox = this.createEl(doc, "div", { class: "ra-status-error", role: "alert" });
@@ -820,6 +844,7 @@ export class ReportAnyFrameElement extends BaseHTMLElement {
     const footerSlot = this.createEl(doc, "slot", { name: "footer" });
     footer.appendChild(footerSlot);
 
+    const isTerminalState = snapshot.state === "submitted" || snapshot.state === "queued";
     const cancelBtn = this.createEl(
       doc,
       "button",
@@ -827,14 +852,14 @@ export class ReportAnyFrameElement extends BaseHTMLElement {
         type: "button",
         part: "cancel-button",
       },
-      snapshot.state === "submitted" ? messages.doneLabel : messages.cancelLabel,
+      isTerminalState ? messages.doneLabel : messages.cancelLabel,
     );
     cancelBtn.addEventListener("click", () => {
       this.close();
     });
     footer.appendChild(cancelBtn);
 
-    if (snapshot.state !== "submitted") {
+    if (!isTerminalState) {
       const submitBtn = this.createEl(
         doc,
         "button",

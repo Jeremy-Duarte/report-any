@@ -20,6 +20,7 @@ export interface FrameMessages {
   submittingLabel: string;
   cancelLabel: string;
   submittedTitle: string;
+  queuedTitle: string;
   reportIdLabel: string;
   ticketRefLabel: string;
   ticketLinkLabel: string;
@@ -53,6 +54,7 @@ export const FRAME_MESSAGES: Readonly<Record<FrameLocale, Readonly<FrameMessages
     submittingLabel: "Enviando...",
     cancelLabel: "Cancelar",
     submittedTitle: "Reporte enviado",
+    queuedTitle: "Guardado en cola local (pendiente de envío)",
     reportIdLabel: "ID de reporte",
     ticketRefLabel: "Ticket vinculado",
     ticketLinkLabel: "Ver ticket",
@@ -84,6 +86,7 @@ export const FRAME_MESSAGES: Readonly<Record<FrameLocale, Readonly<FrameMessages
     submittingLabel: "Sending...",
     cancelLabel: "Cancel",
     submittedTitle: "Report submitted",
+    queuedTitle: "Saved to local queue (pending delivery)",
     reportIdLabel: "Report ID",
     ticketRefLabel: "Linked ticket",
     ticketLinkLabel: "Open ticket",
