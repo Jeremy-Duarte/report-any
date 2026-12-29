@@ -55,6 +55,43 @@ describe("StateFlagsRegistry", () => {
     assert.equal(registry.set("app_version", "not-semver"), false);
     assert.deepEqual(registry.toObject(), {});
   });
+
+  it("rejects composite forbidden keys while allowing safe business flags (F-07)", () => {
+    const registry = new StateFlagsRegistry();
+    for (const forbidden of [
+      "customer_balance",
+      "user_email",
+      "payment_amount",
+      "auth_token",
+      "card_number",
+      "customer_user_id",
+      "billing_address",
+      "local_salt",
+      "user_passport",
+      "tax_mode",
+      "salary_band",
+    ]) {
+      assert.equal(
+        registry.register(forbidden, { type: "boolean" }),
+        false,
+        `expected forbidden flag "${forbidden}" to be rejected`,
+      );
+    }
+
+    for (const safe of ["pos_mode", "todo_filter", "printer_ready", "sync_enabled", "panel_open"]) {
+      assert.equal(
+        registry.register(safe, { type: "boolean" }),
+        true,
+        `expected safe flag "${safe}" to be accepted`,
+      );
+      assert.equal(registry.set(safe, true), true);
+    }
+
+    assert.equal(registry.set("offline", false), true);
+    assert.equal(registry.set("profile", "pos-terminal"), true);
+    assert.equal(registry.set("low_ram", true), true);
+    assert.equal(registry.set("app_version", "1.0.0"), true);
+  });
 });
 
 describe("ticket-ref helpers", () => {

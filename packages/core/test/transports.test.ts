@@ -414,6 +414,101 @@ describe("HttpWebhookTransport (real node:http)", () => {
       },
     );
   });
+
+  it("preserves globalThis receiver for default/global fetch and detaches custom fetch", async () => {
+    const originalFetch = globalThis.fetch;
+    let strictCalls = 0;
+    let dynamicCalls = 0;
+    let customReceiver: unknown = Symbol("unset");
+
+    await withHttpServer(
+      (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+      },
+      async (baseUrl) => {
+        const strictFetch = function (
+          this: unknown,
+          input: Parameters<typeof globalThis.fetch>[0],
+          init?: Parameters<typeof globalThis.fetch>[1],
+        ) {
+          if (this !== globalThis) {
+            throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+          }
+          strictCalls += 1;
+          return originalFetch.call(globalThis, input, init);
+        } as typeof globalThis.fetch;
+
+        globalThis.fetch = strictFetch;
+        try {
+          // (a) Omitted config.fetch
+          const defaultTransport = new HttpWebhookTransport({ endpoint: `${baseUrl}/hook` });
+          const defaultRes = await defaultTransport.send(sampleReport("000000000011"), {
+            idempotency_key: "id-a",
+            attempt: 1,
+          });
+          assert.equal(defaultRes.ok, true, defaultRes.error_message);
+          assert.equal(strictCalls, 1);
+
+          // (b) Explicit config.fetch === globalThis.fetch
+          const globalRefTransport = new HttpWebhookTransport({
+            endpoint: `${baseUrl}/hook`,
+            fetch: globalThis.fetch,
+          });
+          const globalRefRes = await globalRefTransport.send(sampleReport("000000000012"), {
+            idempotency_key: "id-b",
+            attempt: 1,
+          });
+          assert.equal(globalRefRes.ok, true, globalRefRes.error_message);
+          assert.equal(strictCalls, 2);
+
+          // (c) Dynamic stub installed after construction is picked up with globalThis receiver
+          globalThis.fetch = function (
+            this: unknown,
+            input: Parameters<typeof globalThis.fetch>[0],
+            init?: Parameters<typeof globalThis.fetch>[1],
+          ) {
+            if (this !== globalThis) {
+              throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+            }
+            dynamicCalls += 1;
+            return originalFetch.call(globalThis, input, init);
+          } as typeof globalThis.fetch;
+
+          const dynamicRes = await defaultTransport.send(sampleReport("000000000013"), {
+            idempotency_key: "id-c",
+            attempt: 1,
+          });
+          assert.equal(dynamicRes.ok, true, dynamicRes.error_message);
+          assert.equal(dynamicCalls, 1);
+
+          // (d) Custom fetch is invoked detached (receiver is undefined, never transport instance)
+          const customFetch = function (
+            this: unknown,
+            input: Parameters<typeof globalThis.fetch>[0],
+            init?: Parameters<typeof globalThis.fetch>[1],
+          ) {
+            customReceiver = this;
+            return originalFetch.call(globalThis, input, init);
+          } as typeof globalThis.fetch;
+
+          const customTransport = new HttpWebhookTransport({
+            endpoint: `${baseUrl}/hook`,
+            fetch: customFetch,
+          });
+          const customRes = await customTransport.send(sampleReport("000000000014"), {
+            idempotency_key: "id-d",
+            attempt: 1,
+          });
+          assert.equal(customRes.ok, true, customRes.error_message);
+          assert.equal(customReceiver, undefined);
+          assert.notEqual(customReceiver, customTransport);
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      },
+    );
+  });
 });
 
 describe("OfflineStorageTransport", () => {

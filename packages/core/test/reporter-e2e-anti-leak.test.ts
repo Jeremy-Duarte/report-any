@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { describe, it } from "node:test";
 import { signWebhookPayload, timingSafeEqualHex, utf8Encode } from "../src/crypto/hmac.js";
+import { computeErrorFingerprint } from "../src/fingerprint.js";
 import { ScrubberFailureError } from "../src/privacy/invariants.js";
 import { MemorySaltAdapter, type StorageLike } from "../src/privacy/salt-storage.js";
 import { DomKeyOnlyRecorder } from "../src/recorders/dom-key-only.js";
@@ -501,5 +502,137 @@ describe("Reporter E2E anti-leak pipeline", () => {
     const built = await reporter.buildReport({ category: "ui.preview_check" });
     assert.equal(builtEvents.length, 1);
     assert.equal(builtEvents[0], built.report_id);
+  });
+
+  it("preserves active route across network and error breadcrumbs (F-04)", async () => {
+    const fetchHost: FetchHostLike = {
+      fetch: async () => ({ status: 500 }) as Response,
+    };
+
+    const reporter = createReporter({
+      app: { name: "route-app", version: "1.0.0", platform: "web" },
+      recorders: [new NetworkMetaRecorder({ host: fetchHost })],
+      transport: {
+        name: "noop",
+        async send() {
+          return { ok: true, status_code: 200, retryable: false };
+        },
+      },
+    });
+    reporter.start();
+
+    reporter.recordBreadcrumb({
+      type: "navigation",
+      action: "route.change",
+      target_key: "route.checkout",
+      target_source: "route",
+      route: "/checkout",
+    });
+
+    await fetchHost.fetch("https://api.example.com/api/pos-check");
+    const captured = await reporter.captureError(new Error("POS timeout"));
+    const report = await reporter.buildReport({ category: "checkout.payment_failed" });
+
+    assert.equal(report.environment.route, "/checkout");
+    const networkCrumb = report.breadcrumbs.find((c) => c.type === "network");
+    const errorCrumb = report.breadcrumbs.find((c) => c.type === "error");
+    assert.equal(networkCrumb?.route, "/api/pos-check");
+    assert.equal(errorCrumb?.route, "/checkout");
+
+    assert.ok(report.error);
+    const expectedFp = await computeErrorFingerprint({
+      error: report.error,
+      route: "/checkout",
+      target_key: "runtime.error",
+    });
+    const wrongFp = await computeErrorFingerprint({
+      error: report.error,
+      route: "/api/pos-check",
+      target_key: "runtime.error",
+    });
+    assert.equal(report.error_fingerprint, expectedFp);
+    assert.equal(captured.error_fingerprint, expectedFp);
+    assert.notEqual(report.error_fingerprint, wrongFp);
+
+    // Explicit setRoute() updates currentRoute and resists subsequent network/error breadcrumbs.
+    assert.equal(reporter.setRoute("/settings/42"), "/settings/:id");
+    await fetchHost.fetch("https://api.example.com/api/heartbeat");
+    reporter.recordBreadcrumb({
+      type: "error",
+      action: "error.captured",
+      target_key: "runtime.error",
+      route: "/transient/99",
+    });
+    const afterSetRoute = await reporter.buildReport({ category: "ui.check" });
+    assert.equal(afterSetRoute.environment.route, "/settings/:id");
+
+    reporter.stop();
+  });
+
+  it("redacts registered and unregistered raw subject IDs in Express-like payloads and clears them on destroy (F-06)", async () => {
+    const saltStorage = new MemorySaltAdapter();
+    const reporter = createReporter({
+      app: { name: "express-app", version: "1.0.0", platform: "node" },
+      privacy: {
+        mode: "key-only-sanitized-note",
+        pseudonymization: {
+          enabled: true,
+          salt_storage: saltStorage,
+          rotation_interval_days: "session",
+        },
+      },
+      transport: {
+        name: "noop",
+        async send() {
+          return { ok: true, status_code: 200, retryable: false };
+        },
+      },
+    });
+
+    const subject = await reporter.setPseudonymousIds({
+      user_id: "raw-backend-user-42",
+      tenant_id: "tenant-acme-9",
+    });
+    assert.match(subject.user_token ?? "", /^usr_[0-9a-f]{12}$/);
+    assert.match(subject.tenant_token ?? "", /^tnt_[0-9a-f]{12}$/);
+
+    reporter.recordBreadcrumb({
+      type: "custom",
+      action: "order.check",
+      target_key: "orders.verify",
+      meta: {
+        detail: "userId=raw-backend-user-42 tenant=tenant-acme-9",
+      },
+    });
+    await reporter.captureError(
+      new Error("Access denied for userId=raw-backend-user-42 tenant=tenant-acme-9 user_id=alice-999"),
+    );
+
+    const report = await reporter.buildReport({
+      category: "auth.access_denied",
+      user_note: "Failed for raw-backend-user-42 and tenant-acme-9 with user_id=alice-999",
+      metadata: {
+        summary: "raw-backend-user-42 / tenant-acme-9 / user_id=alice-999",
+      },
+    });
+
+    const serialized = JSON.stringify(report);
+    assert.equal(serialized.includes("raw-backend-user-42"), false);
+    assert.equal(serialized.includes("tenant-acme-9"), false);
+    assert.equal(serialized.includes("alice-999"), false);
+    assert.equal(serialized.includes("[REDACTED:subject_id]"), true);
+    assert.deepEqual(report.subject, subject);
+    assert.equal(report.privacy.redacted_rules?.includes("subject_id"), true);
+    assert.equal(report.privacy.redacted_rules?.includes("subject_id_kv"), true);
+    assert.ok(report.privacy.redaction_count > 0);
+
+    // clear() removes in-memory subject IDs and subject tokens
+    reporter.clear();
+    const afterClear = await reporter.buildReport({
+      category: "ui.check",
+      user_note: "clean check",
+    });
+    assert.equal(afterClear.subject, undefined);
+    reporter.destroy();
   });
 });

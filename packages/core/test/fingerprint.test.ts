@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeErrorFingerprint, normalizeErrorMessage } from "../src/fingerprint.js";
+import {
+  computeErrorFingerprint,
+  normalizeErrorMessage,
+  normalizeStackFileForFingerprint,
+  normalizeStackFunctionName,
+  sanitizeStackFile,
+} from "../src/fingerprint.js";
 
 describe("computeErrorFingerprint", () => {
   it("normalizes volatile UUIDs, numbers, ISO timestamps, hashes, and tokens", () => {
@@ -74,5 +80,74 @@ describe("computeErrorFingerprint", () => {
     assert.notEqual(baseFp, diffTarget);
     assert.notEqual(baseFp, diffName);
     assert.notEqual(baseFp, diffFrame);
+  });
+
+  it("matches V8 and CDP frames across anonymous listeners, origins, and chunk hashes (F-05)", async () => {
+    for (const anonFn of ["", "<anonymous>", "anonymous", "(anonymous)", "HTMLButtonElement.<anonymous>", "Object.<anonymous>", "async HTMLButtonElement.<anonymous>"]) {
+      assert.equal(normalizeStackFunctionName(anonFn), "", `expected empty fn for "${anonFn}"`);
+    }
+    assert.equal(normalizeStackFunctionName("submitPayment"), "submitPayment");
+    assert.equal(normalizeStackFunctionName("HTMLButtonElement.anonymousHandler"), "HTMLButtonElement.anonymousHandler");
+
+    assert.equal(
+      sanitizeStackFile("http://127.0.0.1:4173/assets/index-6zzcFvVx.js?v=1#top"),
+      "/assets/index-6zzcFvVx.js",
+    );
+    assert.equal(
+      normalizeStackFileForFingerprint("http://127.0.0.1:4173/assets/index-6zzcFvVx.js"),
+      "/assets/index-<hash>.js",
+    );
+    assert.equal(
+      normalizeStackFileForFingerprint("http://localhost:5173/assets/index-AbCd1234.js"),
+      "/assets/index-<hash>.js",
+    );
+    assert.equal(
+      normalizeStackFileForFingerprint("http://127.0.0.1:4173/_app/immutable/nodes/0.CsQTyJii.js"),
+      "/_app/immutable/nodes/0.<hash>.js",
+    );
+    assert.equal(
+      normalizeStackFileForFingerprint("http://127.0.0.1:4173/_app/immutable/nodes/0.XyZ98765.js"),
+      "/_app/immutable/nodes/0.<hash>.js",
+    );
+    assert.equal(normalizeStackFileForFingerprint("src/checkout.ts"), "src/checkout.ts");
+    assert.equal(normalizeStackFileForFingerprint("src/order-summary.tsx"), "src/order-summary.tsx");
+    assert.equal(normalizeStackFileForFingerprint("src/app.controller.ts"), "src/app.controller.ts");
+
+    const v8Fp = await computeErrorFingerprint({
+      route: "/checkout",
+      target_key: "runtime.error",
+      error: {
+        name: "TypeError",
+        message: "Checkout failed for order 42",
+        stack_frames: [
+          {
+            fn: "HTMLButtonElement.<anonymous>",
+            file: "http://127.0.0.1:4173/assets/index-6zzcFvVx.js",
+            line: 10,
+            column: 15,
+            in_app: true,
+          },
+        ],
+      },
+    });
+
+    const cdpFp = await computeErrorFingerprint({
+      route: "/checkout",
+      target_key: "runtime.error",
+      error: {
+        name: "TypeError",
+        message: "Checkout failed for order 99",
+        stack_frames: [
+          {
+            file: "http://localhost:59999/assets/index-AbCd1234.js",
+            line: 22,
+            column: 7,
+            in_app: true,
+          },
+        ],
+      },
+    });
+
+    assert.equal(v8Fp, cdpFp);
   });
 });

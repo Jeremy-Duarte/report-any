@@ -16,7 +16,7 @@ import { resolveMessages, type FrameLocale, type FrameMessages } from "./i18n.js
 
 export const MAX_SANITIZED_NOTE_LENGTH = 500;
 
-export type FrameState = "closed" | "open" | "submitting" | "submitted" | "error";
+export type FrameState = "closed" | "open" | "submitting" | "submitted" | "queued" | "error";
 
 export interface FrameCategoryOption {
   readonly key: SemanticKey;
@@ -26,6 +26,14 @@ export interface FrameCategoryOption {
 export interface FrameSubmissionSummary {
   readonly report_id: string;
   readonly ticket_ref?: TicketRef;
+}
+
+export interface FrameQueuedSummary {
+  readonly report_id: string;
+  readonly ok: false;
+  readonly queued: true;
+  readonly retryable: boolean;
+  readonly error_message?: string;
 }
 
 export interface FrameNoteState {
@@ -51,6 +59,7 @@ export interface FrameSnapshot {
   readonly note: FrameNoteState;
   readonly preview: FramePreviewSnapshot | null;
   readonly submission: FrameSubmissionSummary | null;
+  readonly queued: FrameQueuedSummary | null;
   readonly error_message: string | null;
   readonly locale: FrameLocale;
   readonly messages: FrameMessages;
@@ -115,6 +124,7 @@ export class FrameController {
   private redactedRules: string[] = [];
   private preview: FramePreviewSnapshot | null = null;
   private submission: FrameSubmissionSummary | null = null;
+  private queued: FrameQueuedSummary | null = null;
   private errorMessage: string | null = null;
   private previewGeneration = 0;
 
@@ -196,6 +206,7 @@ export class FrameController {
   open(defaultCategory?: SemanticKey): void {
     this.state = "open";
     this.submission = null;
+    this.queued = null;
     this.errorMessage = null;
 
     if (defaultCategory !== undefined && this.hasCategory(defaultCategory)) {
@@ -217,6 +228,7 @@ export class FrameController {
     this.clearNoteState();
     this.preview = null;
     this.submission = null;
+    this.queued = null;
     this.errorMessage = null;
     this.notify();
   }
@@ -232,6 +244,7 @@ export class FrameController {
   resetToOpen(): void {
     this.state = "open";
     this.submission = null;
+    this.queued = null;
     this.errorMessage = null;
     this.notify();
   }
@@ -320,6 +333,7 @@ export class FrameController {
     this.state = "submitting";
     this.errorMessage = null;
     this.submission = null;
+    this.queued = null;
     this.notify();
 
     const reporter = this.reporter;
@@ -327,13 +341,14 @@ export class FrameController {
 
     try {
       const result = await reporter.submitReport(input);
-      if (result.ok || result.queued === true) {
+      if (result.ok === true) {
         const ticketRef = result.report.ticket_ref ?? result.ticket_ref;
         const summary: FrameSubmissionSummary = {
           report_id: result.report.report_id,
           ...(ticketRef !== undefined ? { ticket_ref: ticketRef } : {}),
         };
         this.submission = summary;
+        this.queued = null;
         this.previewGeneration += 1;
         this.preview = this.createPreviewSnapshot(result.report, reporter.getSerializationOptions());
         this.clearNoteState();
@@ -342,6 +357,28 @@ export class FrameController {
         return summary;
       }
 
+      if (result.queued === true) {
+        const safeErr = this.sanitizeOptionalErrorMessage(reporter, result.error_message);
+        const queuedSummary: FrameQueuedSummary = {
+          report_id: result.report.report_id,
+          ok: false,
+          queued: true,
+          retryable: Boolean(result.retryable),
+          ...(safeErr !== undefined ? { error_message: safeErr } : {}),
+        };
+        this.submission = null;
+        this.queued = queuedSummary;
+        this.errorMessage = safeErr ?? null;
+        this.previewGeneration += 1;
+        this.preview = this.createPreviewSnapshot(result.report, reporter.getSerializationOptions());
+        this.clearNoteState();
+        this.state = "queued";
+        this.notify();
+        return null;
+      }
+
+      this.submission = null;
+      this.queued = null;
       this.state = "error";
       this.errorMessage = this.sanitizeErrorMessage(reporter, result.error_message);
       this.notify();
@@ -366,6 +403,7 @@ export class FrameController {
       note: this.getNoteState(),
       preview: this.preview,
       submission: this.submission ? { ...this.submission } : null,
+      queued: this.queued ? { ...this.queued } : null,
       error_message: this.errorMessage,
       locale: this.locale,
       messages: { ...this.messages },
@@ -446,21 +484,28 @@ export class FrameController {
     };
   }
 
-  private sanitizeErrorMessage(
+  private sanitizeOptionalErrorMessage(
     reporter: FrameReporterLike,
     rawMessage: string | undefined,
-  ): string {
+  ): string | undefined {
     if (typeof rawMessage !== "string" || rawMessage.trim().length === 0) {
-      return this.messages.errorSubmissionFailed;
+      return undefined;
     }
 
     try {
       const scrubbed = reporter.scrubNotePreview(rawMessage);
       const safe = scrubbed.value.trim().slice(0, 200);
-      return safe.length > 0 ? safe : this.messages.errorSubmissionFailed;
+      return safe.length > 0 ? safe : undefined;
     } catch {
-      return this.messages.errorSubmissionFailed;
+      return undefined;
     }
+  }
+
+  private sanitizeErrorMessage(
+    reporter: FrameReporterLike,
+    rawMessage: string | undefined,
+  ): string {
+    return this.sanitizeOptionalErrorMessage(reporter, rawMessage) ?? this.messages.errorSubmissionFailed;
   }
 
   private notify(): void {

@@ -15,6 +15,7 @@
 | `--ra-accent` | `#2563eb` | Color principal de acción y foco |
 | `--ra-accent-text` | `#ffffff` | Texto sobre `--ra-accent` |
 | `--ra-danger` | `#dc2626` | Alertas anti-PII y estado de error |
+| `--ra-warning` | `#d97706` | Estado en cola local pendiente de envío |
 | `--ra-success` | `#16a34a` | Confirmación de envío y `ticket_ref` |
 | `--ra-radius` | `12px` | Radio de borde del modal |
 | `--ra-shadow` | `0 18px 40px rgba(0, 0, 0, 0.18)` | Sombra del diálogo y trigger |
@@ -95,7 +96,7 @@ El componente expone **4 slots**:
 - **Botón flotante:** `show-trigger="true|false"` (default `true`).
 - **API imperativa:** `frame.open(defaultCategory?)`, `frame.close()`, `frame.toggle(defaultCategory?)`.
 - **Accesibilidad:** `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, focus trap con `Tab`/`Shift+Tab`, cierre con `Escape` y restauración de foco al elemento previo.
-- **Eventos (`CustomEvent`, `bubbles: true`, `composed: true`):** `ra:open`, `ra:close`, `ra:submitted` (con `report_id` y `ticket_ref` opcional), `ra:error`.
+- **Eventos (`CustomEvent`, `bubbles: true`, `composed: true`):** `ra:open`, `ra:close`, `ra:submitted` (con `report_id` y `ticket_ref` opcional cuando `ok === true`), `ra:queued` (con `report_id`, `ok: false`, `queued: true`, `retryable` y `error_message` opcional cuando se guarda en cola local), `ra:error`.
 
 ## 6. UX estricta de privacidad
 

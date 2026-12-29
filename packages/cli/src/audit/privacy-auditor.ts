@@ -40,6 +40,19 @@ export interface AuditReportsResult {
   summaries: AuditedReportSummary[];
 }
 
+const CANONICAL_SUBJECT_KEYS = new Set([
+  "user_token",
+  "tenant_token",
+  "entity_token",
+  "device_token",
+  "salt_epoch",
+  "userToken",
+  "tenantToken",
+  "entityToken",
+  "deviceToken",
+  "saltEpoch",
+]);
+
 function collectForbiddenKeys(
   value: unknown,
   currentPath: string,
@@ -63,7 +76,9 @@ function collectForbiddenKeys(
 
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
     const childPath = `${currentPath}.${key}`;
-    if (isForbiddenKey(key)) {
+    const isCanonicalSubjectField =
+      currentPath === "$.subject" && CANONICAL_SUBJECT_KEYS.has(key);
+    if (!isCanonicalSubjectField && isForbiddenKey(key)) {
       out.push({ path: childPath, key });
     }
     collectForbiddenKeys(val, childPath, seen, out);

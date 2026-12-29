@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { describe, it } from "node:test";
@@ -9,6 +13,7 @@ import { runCli } from "../src/bin.js";
 import { createMemoryIo, loadExampleJson, withTempDir, writeJson } from "./test-helpers.js";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const CHROMIUM_BIN = "/home/pan/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome";
 
 function encodeWsTextFrame(text: string): Buffer {
   const payload = Buffer.from(text, "utf8");
@@ -71,7 +76,7 @@ function decodeWsClientFrames(buffer: Buffer): { messages: string[]; rest: Buffe
 }
 
 function startMockCdpServer(options: {
-  emitException?: { name: string; message: string; file: string };
+  emitException?: { name: string; message: string; file: string; fn?: string };
 }): Promise<{
   httpUrl: string;
   commands: Array<{ method: string; params?: Record<string, unknown> }>;
@@ -133,45 +138,98 @@ function startMockCdpServer(options: {
             ...(msg.params !== undefined ? { params: msg.params } : {}),
           });
 
-          if (
-            msg.method === "Runtime.evaluate" &&
-            options.emitException &&
-            typeof msg.params?.expression === "string" &&
-            msg.params.expression.includes("click()")
-          ) {
+          if (msg.method === "Page.navigate") {
             socket.write(
               encodeWsTextFrame(
                 JSON.stringify({
-                  method: "Runtime.exceptionThrown",
-                  params: {
-                    exceptionDetails: {
-                      text: "Uncaught",
-                      exception: {
-                        className: options.emitException.name,
-                        description: `${options.emitException.name}: ${options.emitException.message}`,
-                      },
-                      stackTrace: {
-                        callFrames: [
-                          {
-                            functionName: "submitOrder",
-                            url: options.emitException.file,
-                            lineNumber: 12,
-                            columnNumber: 4,
-                          },
-                        ],
-                      },
-                    },
-                  },
+                  id: msg.id,
+                  result: { frameId: "1", loaderId: "loader-1" },
                 }),
               ),
             );
+            setImmediate(() => {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    method: "Page.loadEventFired",
+                    params: { timestamp: Date.now() / 1000 },
+                  }),
+                ),
+              );
+            });
+            continue;
+          }
+
+          if (msg.method === "Runtime.evaluate") {
+            const expr = typeof msg.params?.expression === "string" ? msg.params.expression : "";
+            if (expr === "document.readyState") {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    id: msg.id,
+                    result: { result: { type: "string", value: "complete" } },
+                  }),
+                ),
+              );
+              continue;
+            }
+            if (expr.startsWith("Boolean(document.querySelector(")) {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    id: msg.id,
+                    result: { result: { type: "boolean", value: true } },
+                  }),
+                ),
+              );
+              continue;
+            }
+            if (expr === "location.pathname") {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    id: msg.id,
+                    result: { result: { type: "string", value: "/checkout" } },
+                  }),
+                ),
+              );
+              continue;
+            }
+            if (options.emitException && expr.includes("click()")) {
+              socket.write(
+                encodeWsTextFrame(
+                  JSON.stringify({
+                    method: "Runtime.exceptionThrown",
+                    params: {
+                      exceptionDetails: {
+                        text: "Uncaught",
+                        exception: {
+                          className: options.emitException.name,
+                          description: `${options.emitException.name}: ${options.emitException.message}`,
+                        },
+                        stackTrace: {
+                          callFrames: [
+                            {
+                              functionName: options.emitException.fn ?? "submitOrder",
+                              url: options.emitException.file,
+                              lineNumber: 12,
+                              columnNumber: 4,
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  }),
+                ),
+              );
+            }
           }
 
           socket.write(
             encodeWsTextFrame(
               JSON.stringify({
                 id: msg.id,
-                result: msg.method === "Page.navigate" ? { frameId: "1" } : {},
+                result: {},
               }),
             ),
           );
@@ -340,6 +398,259 @@ describe("report-any replay", () => {
       });
     } finally {
       await cdp.close();
+    }
+  });
+
+  it("matches V8-vs-CDP fingerprint for anonymous listeners across origins and chunk hashes", async () => {
+    const v8Fp = await computeErrorFingerprint({
+      error: {
+        name: "TypeError",
+        message: "Checkout failed for order 42",
+        stack_frames: [
+          {
+            fn: "HTMLButtonElement.<anonymous>",
+            file: "http://127.0.0.1:4173/assets/index-6zzcFvVx.js",
+            line: 10,
+            column: 15,
+            in_app: true,
+          },
+        ],
+      },
+      route: "/checkout",
+      target_key: "checkout.pay_btn",
+    });
+
+    const cdp = await startMockCdpServer({
+      emitException: {
+        name: "TypeError",
+        message: "Checkout failed for order 99",
+        file: "http://127.0.0.1:59001/assets/index-AbCd1234.js",
+        fn: "",
+      },
+    });
+
+    try {
+      await withTempDir(async (dir) => {
+        const report = await loadExampleJson("valid-full.v1.json");
+        report.error_fingerprint = v8Fp;
+        report.environment = { runtime: "browser", route: "/checkout" };
+        report.breadcrumbs = [
+          {
+            seq: 1,
+            ts: "2026-12-28T21:30:40.000Z",
+            type: "navigation",
+            action: "route.change",
+            target_key: "route.checkout",
+            target_source: "route",
+            route: "/checkout",
+          },
+          {
+            seq: 2,
+            ts: "2026-12-28T21:30:41.000Z",
+            type: "ui",
+            action: "click",
+            target_key: "checkout.pay_btn",
+            target_source: "data-ra-key",
+          },
+        ];
+        const reportPath = join(dir, "parity.json");
+        await writeJson(reportPath, report);
+
+        const mem = createMemoryIo(dir);
+        const code = await runCli(
+          [
+            "replay",
+            reportPath,
+            "--base-url",
+            "http://127.0.0.1:59001",
+            "--driver",
+            "cdp",
+            "--cdp-url",
+            cdp.httpUrl,
+            "--expect-error",
+            "--format",
+            "json",
+          ],
+          mem.io,
+        );
+        assert.equal(code, 0, mem.getStdout() + mem.getStderr());
+        const out = JSON.parse(mem.getStdout()) as { ok: boolean; fingerprint_matched: boolean };
+        assert.equal(out.ok, true);
+        assert.equal(out.fingerprint_matched, true);
+        assert.ok(cdp.commands.some((c) => c.method === "Page.enable"));
+      });
+    } finally {
+      await cdp.close();
+    }
+  });
+
+  it("replays a delayed SPA in headless Chromium without --slow-mo and matches fingerprint", async (t) => {
+    if (!existsSync(CHROMIUM_BIN)) {
+      t.skip(`Chromium binary not found at ${CHROMIUM_BIN}`);
+      return;
+    }
+
+    const appServer = createServer((req, res) => {
+      if (req.url === "/assets/index-AbCd1234.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(
+          [
+            "setTimeout(() => {",
+            '  const btn = document.createElement("button");',
+            '  btn.setAttribute("data-ra-key", "checkout.pay_btn");',
+            '  btn.textContent = "Pay";',
+            "  btn.addEventListener(\"click\", () => {",
+            '    throw new TypeError("Checkout failed for order 99");',
+            "  });",
+            "  document.body.appendChild(btn);",
+            "}, 150);",
+          ].join("\n"),
+        );
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        '<!doctype html><html><body><script src="/assets/index-AbCd1234.js"></script></body></html>',
+      );
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      appServer.on("error", reject);
+      appServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const appAddr = appServer.address();
+    assert.ok(appAddr && typeof appAddr !== "string");
+    const appUrl = `http://127.0.0.1:${appAddr.port}`;
+
+    const profileDir = await mkdtemp(join(tmpdir(), "report-any-chrome-"));
+    try {
+      await withTempDir(async (dir) => {
+        const chrome = spawn(
+          CHROMIUM_BIN,
+          [
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--remote-debugging-port=0",
+            `--user-data-dir=${profileDir}`,
+            "about:blank",
+          ],
+          { stdio: ["ignore", "ignore", "pipe"] },
+        );
+
+        let cdpHttpUrl: string | null = null;
+        try {
+          cdpHttpUrl = await new Promise<string>((resolve, reject) => {
+            let stderrBuf = "";
+            const timer = setTimeout(() => {
+              reject(new Error(`Timeout waiting for Chromium DevTools URL. stderr=${stderrBuf}`));
+            }, 10_000);
+            chrome.stderr.on("data", (chunk: Buffer) => {
+              stderrBuf += chunk.toString("utf8");
+              const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
+              if (match?.[1]) {
+                clearTimeout(timer);
+                const parsed = new URL(match[1]);
+                resolve(`http://${parsed.host}`);
+              }
+            });
+            chrome.once("exit", (code) => {
+              clearTimeout(timer);
+              reject(new Error(`Chromium exited early (${code}). stderr=${stderrBuf}`));
+            });
+          });
+
+          const expectedFp = await computeErrorFingerprint({
+            error: {
+              name: "TypeError",
+              message: "Checkout failed for order 42",
+              stack_frames: [
+                {
+                  fn: "HTMLButtonElement.<anonymous>",
+                  file: "http://127.0.0.1:4173/assets/index-6zzcFvVx.js",
+                  line: 10,
+                  column: 15,
+                  in_app: true,
+                },
+              ],
+            },
+            route: "/checkout",
+            target_key: "checkout.pay_btn",
+          });
+
+          const report = await loadExampleJson("valid-full.v1.json");
+          report.error_fingerprint = expectedFp;
+          report.environment = { runtime: "browser", route: "/checkout" };
+          report.breadcrumbs = [
+            {
+              seq: 1,
+              ts: "2026-12-28T21:30:40.000Z",
+              type: "navigation",
+              action: "route.change",
+              target_key: "route.checkout",
+              target_source: "route",
+              route: "/checkout",
+            },
+            {
+              seq: 2,
+              ts: "2026-12-28T21:30:41.000Z",
+              type: "ui",
+              action: "click",
+              target_key: "checkout.pay_btn",
+              target_source: "data-ra-key",
+            },
+          ];
+          const reportPath = join(dir, "spa-report.json");
+          await writeJson(reportPath, report);
+
+          const mem = createMemoryIo(dir);
+          const code = await runCli(
+            [
+              "replay",
+              reportPath,
+              "--base-url",
+              appUrl,
+              "--driver",
+              "cdp",
+              "--cdp-url",
+              cdpHttpUrl,
+              "--expect-error",
+              "--format",
+              "json",
+            ],
+            mem.io,
+          );
+          assert.equal(code, 0, mem.getStdout() + mem.getStderr());
+          const out = JSON.parse(mem.getStdout()) as {
+            ok: boolean;
+            fingerprint_matched: boolean;
+            executed_steps: number;
+            exceptions: Array<{ name: string; message: string; matched_expected: boolean }>;
+          };
+          assert.equal(out.ok, true);
+          assert.equal(out.fingerprint_matched, true);
+          assert.equal(out.executed_steps, 2);
+          assert.ok(out.exceptions.some((e) => e.matched_expected));
+        } finally {
+          chrome.kill("SIGKILL");
+          await new Promise<void>((resolve) => {
+            if (chrome.exitCode !== null || chrome.signalCode !== null) {
+              resolve();
+              return;
+            }
+            const killTimer = setTimeout(resolve, 3_000);
+            chrome.once("close", () => {
+              clearTimeout(killTimer);
+              resolve();
+            });
+          });
+        }
+      });
+    } finally {
+      await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await new Promise<void>((resolve) => appServer.close(() => resolve()));
     }
   });
 });

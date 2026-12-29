@@ -6,7 +6,14 @@ export {
   MAX_RING_BUFFER_CAPACITY,
 } from "./ring-buffer.js";
 export { validateReport, validateTicketRef, assertValidReport } from "./validator.js";
-export { computeErrorFingerprint, normalizeErrorMessage } from "./fingerprint.js";
+export {
+  computeErrorFingerprint,
+  normalizeErrorMessage,
+  normalizeStackFileForFingerprint,
+  normalizeStackFrame,
+  normalizeStackFunctionName,
+  isInAppStackFile,
+} from "./fingerprint.js";
 export { StateFlagsRegistry, BUILTIN_STATE_FLAG_RULES } from "./state-flags.js";
 export { normalizeTicketRef, attachTicketRef } from "./ticket-ref.js";
 export {
@@ -15,17 +22,21 @@ export {
   hexToBytes,
   sha256Hex,
   hmacSha256Hex,
+  timingSafeEqualBytes,
   timingSafeEqualHex,
   signWebhookPayload,
 } from "./crypto/hmac.js";
 export {
   ScrubberFailureError,
   FORBIDDEN_NORMALIZED_KEYS,
+  FORBIDDEN_KEY_SEGMENTS,
+  FORBIDDEN_ADJACENT_PAIRS,
   FORBIDDEN_KEY_RE,
   SEMANTIC_KEY_RE,
   SEMVER_RE,
   PARAMETERIZED_ROUTE_RE,
   PSEUDONYM_TOKEN_RE,
+  splitKeySegments,
   normalizeKeyForForbiddenCheck,
   isForbiddenKey,
   runScrubbersFailClosed,

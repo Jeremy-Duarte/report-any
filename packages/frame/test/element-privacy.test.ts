@@ -250,14 +250,15 @@ describe("ReportAnyFrameElement (<report-any-frame>)", () => {
     assert.equal(harness.document.listenerCount("keydown"), 0);
   });
 
-  it("emits composed ra:open, ra:close, ra:submitted, and ra:error events", async () => {
+  it("emits composed ra:open, ra:close, ra:submitted, ra:queued, and ra:error events across all 3 outcomes (F-03)", async () => {
     const events: Array<{ type: string; detail: unknown }> = [];
-    for (const type of ["ra:open", "ra:close", "ra:submitted", "ra:error"]) {
+    for (const type of ["ra:open", "ra:close", "ra:submitted", "ra:queued", "ra:error"]) {
       harness.document.addEventListener(type, (evt) => {
         events.push({ type, detail: (evt as { detail?: unknown }).detail });
       });
     }
 
+    // 1. ok: true => submitted (green success) + ra:submitted
     const { reporter: okReporter } = createReporterForFrame({
       transportResult: {
         ok: true,
@@ -276,27 +277,97 @@ describe("ReportAnyFrameElement (<report-any-frame>)", () => {
     frame.open();
     const submitted = await frame.submit();
     assert.ok(submitted);
+    assert.ok(frame.shadowRoot?.querySelector(".ra-status-success"));
+    assert.equal(frame.shadowRoot?.querySelector(".ra-status-queued"), null);
+    assert.equal(
+      frame.shadowRoot?.querySelector(".ra-status-title")?.textContent,
+      "Reporte enviado",
+    );
     frame.close();
 
+    // 2. ok: false && queued: true => queued (amber warning, NOT green) + ra:queued (es & en)
+    const { reporter: queuedReporter } = createReporterForFrame({
+      transportResult: {
+        ok: false,
+        retryable: true,
+        queued: true,
+        error_message: "Offline alice@example.com",
+      },
+    });
+    frame.reporter = queuedReporter;
+    frame.open();
+    assert.equal(await frame.submit(), null);
+    assert.equal(frame.shadowRoot?.querySelector(".ra-status-success"), null);
+    const queuedBoxEs = frame.shadowRoot?.querySelector(".ra-status-queued");
+    assert.ok(queuedBoxEs);
+    assert.equal(
+      queuedBoxEs.querySelector(".ra-status-title")?.textContent,
+      "Guardado en cola local (pendiente de envío)",
+    );
+    assert.equal(queuedBoxEs.textContent.includes("alice@example.com"), false);
+    assert.equal(frame.shadowRoot?.querySelector('[part="submit-button"]'), null);
+    frame.close();
+
+    frame.locale = "en";
+    frame.open();
+    assert.equal(await frame.submit(), null);
+    const queuedBoxEn = frame.shadowRoot?.querySelector(".ra-status-queued");
+    assert.ok(queuedBoxEn);
+    assert.equal(
+      queuedBoxEn.querySelector(".ra-status-title")?.textContent,
+      "Saved to local queue (pending delivery)",
+    );
+    frame.close();
+
+    // 3. ok: false && queued: false => error + ra:error
     const { reporter: errReporter } = createReporterForFrame({
       transportResult: {
         ok: false,
         status_code: 500,
         retryable: false,
+        queued: false,
         error_message: "Server error",
       },
     });
     frame.reporter = errReporter;
     frame.open();
     assert.equal(await frame.submit(), null);
+    assert.ok(frame.shadowRoot?.querySelector(".ra-status-error"));
+    assert.equal(frame.shadowRoot?.querySelector(".ra-status-queued"), null);
+    assert.equal(frame.shadowRoot?.querySelector(".ra-status-success"), null);
 
     assert.deepEqual(
       events.map((e) => e.type),
-      ["ra:open", "ra:submitted", "ra:close", "ra:open", "ra:error"],
+      [
+        "ra:open",
+        "ra:submitted",
+        "ra:close",
+        "ra:open",
+        "ra:queued",
+        "ra:close",
+        "ra:open",
+        "ra:queued",
+        "ra:close",
+        "ra:open",
+        "ra:error",
+      ],
     );
     const subDetail = events[1]?.detail as { report_id?: string; ticket_ref?: { id: string } };
     assert.equal(subDetail.report_id, submitted.report_id);
     assert.equal(subDetail.ticket_ref?.id, "CR-55");
+
+    const queuedDetail = events[4]?.detail as {
+      report_id?: string;
+      ok?: boolean;
+      queued?: boolean;
+      retryable?: boolean;
+      error_message?: string;
+    };
+    assert.ok(typeof queuedDetail.report_id === "string" && queuedDetail.report_id.length > 0);
+    assert.equal(queuedDetail.ok, false);
+    assert.equal(queuedDetail.queued, true);
+    assert.equal(queuedDetail.retryable, true);
+    assert.equal(queuedDetail.error_message?.includes("alice@example.com"), false);
     frame.remove();
   });
 

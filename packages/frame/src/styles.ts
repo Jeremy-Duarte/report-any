@@ -8,6 +8,7 @@ export const FRAME_CSS_TOKENS = {
   "--ra-accent": "#2563eb",
   "--ra-accent-text": "#ffffff",
   "--ra-danger": "#dc2626",
+  "--ra-warning": "#d97706",
   "--ra-success": "#16a34a",
   "--ra-radius": "12px",
   "--ra-shadow": "0 18px 40px rgba(0, 0, 0, 0.18)",
@@ -46,6 +47,7 @@ export const FRAME_STYLES = `
   --_ra-accent: var(--ra-accent, ${FRAME_CSS_TOKENS["--ra-accent"]});
   --_ra-accent-text: var(--ra-accent-text, ${FRAME_CSS_TOKENS["--ra-accent-text"]});
   --_ra-danger: var(--ra-danger, ${FRAME_CSS_TOKENS["--ra-danger"]});
+  --_ra-warning: var(--ra-warning, ${FRAME_CSS_TOKENS["--ra-warning"]});
   --_ra-success: var(--ra-success, ${FRAME_CSS_TOKENS["--ra-success"]});
   --_ra-radius: var(--ra-radius, ${FRAME_CSS_TOKENS["--ra-radius"]});
   --_ra-shadow: var(--ra-shadow, ${FRAME_CSS_TOKENS["--ra-shadow"]});
@@ -250,6 +252,18 @@ export const FRAME_STYLES = `
   border: 1px solid var(--_ra-success);
   background: var(--_ra-surface);
   color: var(--_ra-success);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ra-status-queued {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--_ra-warning);
+  background: var(--_ra-surface);
+  color: var(--_ra-warning);
   font-size: 13px;
   display: flex;
   flex-direction: column;

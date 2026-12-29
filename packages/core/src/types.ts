@@ -198,6 +198,7 @@ export interface DefaultScrubberOptions {
   strict_pan_without_luhn?: boolean;
   max_depth?: number;
   local_secrets?: () => readonly string[];
+  raw_subject_ids?: () => readonly string[];
 }
 
 export interface StoredQueueItem {
@@ -308,6 +309,7 @@ export interface PrivacyConfig {
     enabled: boolean;
     salt_storage?: SaltStorageAdapter;
     rotation_interval_days?: number | "session";
+    initial_ids?: PseudonymousIdsInput;
   };
 }
 

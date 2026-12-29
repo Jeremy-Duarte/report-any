@@ -258,4 +258,43 @@ describe("FrameController (headless)", () => {
     assert.equal(await noReporter.submit(), null);
     assert.equal(noReporter.getState(), "error");
   });
+
+  it("separates queued state from submitted and sanitizes queued error_message (F-03)", async () => {
+    const states: string[] = [];
+    const { reporter: queuedReporter } = createTestReporter({
+      transportResult: {
+        ok: false,
+        retryable: true,
+        queued: true,
+        error_message: "Offline for alice@example.com token=secret123",
+      },
+    });
+    const controller = new FrameController({
+      reporter: queuedReporter,
+      categories: SAMPLE_CATEGORIES,
+      locale: "es",
+    });
+    controller.subscribe((snap) => states.push(snap.state));
+    controller.open();
+
+    const summary = await controller.submit();
+    assert.equal(summary, null);
+    const snap = controller.getSnapshot();
+    assert.equal(snap.state, "queued");
+    assert.equal(snap.submission, null);
+    assert.ok(snap.queued);
+    assert.equal(snap.queued.ok, false);
+    assert.equal(snap.queued.queued, true);
+    assert.equal(snap.queued.retryable, true);
+    assert.equal(snap.queued.error_message?.includes("alice@example.com"), false);
+    assert.equal(snap.queued.error_message?.includes("secret123"), false);
+    assert.equal(snap.messages.queuedTitle, "Guardado en cola local (pendiente de envío)");
+    assert.deepEqual(states, ["open", "submitting", "queued"]);
+
+    controller.setLocale("en");
+    assert.equal(controller.getMessages().queuedTitle, "Saved to local queue (pending delivery)");
+
+    controller.close();
+    assert.equal(controller.getSnapshot().queued, null);
+  });
 });
