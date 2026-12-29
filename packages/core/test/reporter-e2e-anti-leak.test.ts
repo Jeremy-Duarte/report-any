@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { describe, it } from "node:test";
 import { signWebhookPayload, timingSafeEqualHex, utf8Encode } from "../src/crypto/hmac.js";
+import { computeErrorFingerprint } from "../src/fingerprint.js";
 import { ScrubberFailureError } from "../src/privacy/invariants.js";
 import { MemorySaltAdapter, type StorageLike } from "../src/privacy/salt-storage.js";
 import { DomKeyOnlyRecorder } from "../src/recorders/dom-key-only.js";
@@ -501,5 +502,70 @@ describe("Reporter E2E anti-leak pipeline", () => {
     const built = await reporter.buildReport({ category: "ui.preview_check" });
     assert.equal(builtEvents.length, 1);
     assert.equal(builtEvents[0], built.report_id);
+  });
+
+  it("preserves active route across network and error breadcrumbs (F-04)", async () => {
+    const fetchHost: FetchHostLike = {
+      fetch: async () => ({ status: 500 }) as Response,
+    };
+
+    const reporter = createReporter({
+      app: { name: "route-app", version: "1.0.0", platform: "web" },
+      recorders: [new NetworkMetaRecorder({ host: fetchHost })],
+      transport: {
+        name: "noop",
+        async send() {
+          return { ok: true, status_code: 200, retryable: false };
+        },
+      },
+    });
+    reporter.start();
+
+    reporter.recordBreadcrumb({
+      type: "navigation",
+      action: "route.change",
+      target_key: "route.checkout",
+      target_source: "route",
+      route: "/checkout",
+    });
+
+    await fetchHost.fetch("https://api.example.com/api/pos-check");
+    const captured = await reporter.captureError(new Error("POS timeout"));
+    const report = await reporter.buildReport({ category: "checkout.payment_failed" });
+
+    assert.equal(report.environment.route, "/checkout");
+    const networkCrumb = report.breadcrumbs.find((c) => c.type === "network");
+    const errorCrumb = report.breadcrumbs.find((c) => c.type === "error");
+    assert.equal(networkCrumb?.route, "/api/pos-check");
+    assert.equal(errorCrumb?.route, "/checkout");
+
+    assert.ok(report.error);
+    const expectedFp = await computeErrorFingerprint({
+      error: report.error,
+      route: "/checkout",
+      target_key: "runtime.error",
+    });
+    const wrongFp = await computeErrorFingerprint({
+      error: report.error,
+      route: "/api/pos-check",
+      target_key: "runtime.error",
+    });
+    assert.equal(report.error_fingerprint, expectedFp);
+    assert.equal(captured.error_fingerprint, expectedFp);
+    assert.notEqual(report.error_fingerprint, wrongFp);
+
+    // Explicit setRoute() updates currentRoute and resists subsequent network/error breadcrumbs.
+    assert.equal(reporter.setRoute("/settings/42"), "/settings/:id");
+    await fetchHost.fetch("https://api.example.com/api/heartbeat");
+    reporter.recordBreadcrumb({
+      type: "error",
+      action: "error.captured",
+      target_key: "runtime.error",
+      route: "/transient/99",
+    });
+    const afterSetRoute = await reporter.buildReport({ category: "ui.check" });
+    assert.equal(afterSetRoute.environment.route, "/settings/:id");
+
+    reporter.stop();
   });
 });

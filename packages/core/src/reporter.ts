@@ -1,4 +1,9 @@
-import { computeErrorFingerprint } from "./fingerprint.js";
+import {
+  computeErrorFingerprint,
+  normalizeStackFrame,
+  sanitizeStackFile,
+} from "./fingerprint.js";
+export { sanitizeStackFile };
 import { mergePrivacyRedactions } from "./offline-queue.js";
 import { DefaultScrubberPlugin } from "./privacy/default-scrubber.js";
 import {
@@ -54,9 +59,6 @@ const V8_FRAME_WITH_FN_RE = /^\s*at\s+(.+?)\s+\((.+?):(\d+):(\d+)\)\s*$/;
 const V8_FRAME_ANON_RE = /^\s*at\s+(.+?):(\d+):(\d+)\s*$/;
 const FIREFOX_FRAME_RE = /^\s*(.*?)@(.+?):(\d+):(\d+)\s*$/;
 
-const OS_PATH_RE =
-  /(?:\/home\/[^/\s"'`]+|\/Users\/[^/\s"'`]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`]+)/g;
-
 interface StoredBreadcrumbEntry {
   breadcrumb: Breadcrumb;
   redaction_count: number;
@@ -79,35 +81,6 @@ function toIsoUtc(timestampMs: number): string {
   return new Date(timestampMs).toISOString();
 }
 
-export function sanitizeStackFile(rawFile: string): string {
-  let cleaned = rawFile.trim();
-  // Strip user:pass@ credentials when present in URL-like frames.
-  cleaned = cleaned.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s]+@/, "$1");
-  // Strip query string and fragment.
-  const qIdx = cleaned.indexOf("?");
-  if (qIdx !== -1) {
-    cleaned = cleaned.slice(0, qIdx);
-  }
-  const hIdx = cleaned.indexOf("#");
-  if (hIdx !== -1) {
-    cleaned = cleaned.slice(0, hIdx);
-  }
-  cleaned = cleaned.replace(OS_PATH_RE, "[REDACTED:user_path]");
-  return cleaned.slice(0, 256);
-}
-
-function isInAppFile(sanitizedFile: string): boolean {
-  if (
-    sanitizedFile.startsWith("node:") ||
-    sanitizedFile.includes("node_modules") ||
-    sanitizedFile.startsWith("internal/") ||
-    sanitizedFile === "<anonymous>"
-  ) {
-    return false;
-  }
-  return true;
-}
-
 export function parseStackFrames(stack: string): StackFrame[] {
   const frames: StackFrame[] = [];
   const lines = stack.split(/\r?\n/);
@@ -119,52 +92,58 @@ export function parseStackFrames(stack: string): StackFrame[] {
 
     let match = V8_FRAME_WITH_FN_RE.exec(line);
     if (match) {
-      const fn = (match[1] ?? "").trim().slice(0, 128);
-      const file = sanitizeStackFile(match[2] ?? "");
+      const rawFn = (match[1] ?? "").trim();
+      const rawFile = match[2] ?? "";
       const lineNo = Number.parseInt(match[3] ?? "0", 10);
       const colNo = Number.parseInt(match[4] ?? "0", 10);
-      if (file.length > 0) {
-        frames.push({
-          ...(fn.length > 0 ? { fn } : {}),
-          file,
+      if (rawFile.trim().length > 0) {
+        const normalized = normalizeStackFrame({
+          ...(rawFn.length > 0 ? { fn: rawFn } : {}),
+          file: rawFile,
           line: Number.isInteger(lineNo) && lineNo >= 0 ? lineNo : 0,
           column: Number.isInteger(colNo) && colNo >= 0 ? colNo : 0,
-          in_app: isInAppFile(file),
         });
+        if (normalized.file.length > 0) {
+          frames.push(normalized);
+        }
       }
       continue;
     }
 
     match = V8_FRAME_ANON_RE.exec(line);
     if (match) {
-      const file = sanitizeStackFile(match[1] ?? "");
+      const rawFile = match[1] ?? "";
       const lineNo = Number.parseInt(match[2] ?? "0", 10);
       const colNo = Number.parseInt(match[3] ?? "0", 10);
-      if (file.length > 0) {
-        frames.push({
-          file,
+      if (rawFile.trim().length > 0) {
+        const normalized = normalizeStackFrame({
+          file: rawFile,
           line: Number.isInteger(lineNo) && lineNo >= 0 ? lineNo : 0,
           column: Number.isInteger(colNo) && colNo >= 0 ? colNo : 0,
-          in_app: isInAppFile(file),
         });
+        if (normalized.file.length > 0) {
+          frames.push(normalized);
+        }
       }
       continue;
     }
 
     match = FIREFOX_FRAME_RE.exec(line);
     if (match) {
-      const fn = (match[1] ?? "").trim().slice(0, 128);
-      const file = sanitizeStackFile(match[2] ?? "");
+      const rawFn = (match[1] ?? "").trim();
+      const rawFile = match[2] ?? "";
       const lineNo = Number.parseInt(match[3] ?? "0", 10);
       const colNo = Number.parseInt(match[4] ?? "0", 10);
-      if (file.length > 0) {
-        frames.push({
-          ...(fn.length > 0 ? { fn } : {}),
-          file,
+      if (rawFile.trim().length > 0) {
+        const normalized = normalizeStackFrame({
+          ...(rawFn.length > 0 ? { fn: rawFn } : {}),
+          file: rawFile,
           line: Number.isInteger(lineNo) && lineNo >= 0 ? lineNo : 0,
           column: Number.isInteger(colNo) && colNo >= 0 ? colNo : 0,
-          in_app: isInAppFile(file),
         });
+        if (normalized.file.length > 0) {
+          frames.push(normalized);
+        }
       }
     }
   }
@@ -188,25 +167,15 @@ function sanitizePrebuiltFrames(rawFrames: unknown): StackFrame[] | undefined {
     if (typeof obj.file !== "string" || obj.file.length === 0) {
       continue;
     }
-    const file = sanitizeStackFile(obj.file);
-    const fn = typeof obj.fn === "string" && obj.fn.length > 0 ? obj.fn.slice(0, 128) : undefined;
-    const line =
-      typeof obj.line === "number" && Number.isInteger(obj.line) && obj.line >= 0
-        ? obj.line
-        : undefined;
-    const column =
-      typeof obj.column === "number" && Number.isInteger(obj.column) && obj.column >= 0
-        ? obj.column
-        : undefined;
-    const in_app = typeof obj.in_app === "boolean" ? obj.in_app : isInAppFile(file);
-
-    frames.push({
-      ...(fn !== undefined ? { fn } : {}),
-      file,
-      ...(line !== undefined ? { line } : {}),
-      ...(column !== undefined ? { column } : {}),
-      in_app,
-    });
+    frames.push(
+      normalizeStackFrame({
+        ...(typeof obj.fn === "string" && obj.fn.length > 0 ? { fn: obj.fn } : {}),
+        file: obj.file,
+        ...(typeof obj.line === "number" ? { line: obj.line } : {}),
+        ...(typeof obj.column === "number" ? { column: obj.column } : {}),
+        ...(typeof obj.in_app === "boolean" ? { in_app: obj.in_app } : {}),
+      }),
+    );
   }
   return frames.length > 0 ? frames : undefined;
 }
@@ -537,7 +506,8 @@ export class Reporter {
     this.seq += 1;
     const sanitizedRoute =
       input.route !== undefined ? sanitizeRoute(input.route, this.routePatterns) : undefined;
-    if (sanitizedRoute !== undefined) {
+    // Only navigation breadcrumbs (and explicit setRoute()) update active page route.
+    if (sanitizedRoute !== undefined && input.type === "navigation") {
       this.currentRoute = sanitizedRoute;
     }
 
@@ -587,11 +557,9 @@ export class Reporter {
       message: scrubbed.value.message.slice(0, 512),
       ...(scrubbed.value.stack_frames !== undefined
         ? {
-            stack_frames: scrubbed.value.stack_frames.slice(0, 30).map((f) => ({
-              ...f,
-              file: sanitizeStackFile(f.file),
-              ...(f.fn !== undefined ? { fn: f.fn.slice(0, 128) } : {}),
-            })),
+            stack_frames: scrubbed.value.stack_frames
+              .slice(0, 30)
+              .map((f) => normalizeStackFrame(f)),
           }
         : {}),
     };
@@ -631,6 +599,12 @@ export class Reporter {
       error: structuredClone(sanitizedError),
       error_fingerprint: fingerprint,
     };
+  }
+
+  setRoute(rawRoute: string): ParameterizedRoute {
+    const sanitized = sanitizeRoute(rawRoute, this.routePatterns);
+    this.currentRoute = sanitized;
+    return sanitized;
   }
 
   setStateFlag(key: string, value: boolean | string): boolean {

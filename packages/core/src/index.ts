@@ -6,7 +6,14 @@ export {
   MAX_RING_BUFFER_CAPACITY,
 } from "./ring-buffer.js";
 export { validateReport, validateTicketRef, assertValidReport } from "./validator.js";
-export { computeErrorFingerprint, normalizeErrorMessage } from "./fingerprint.js";
+export {
+  computeErrorFingerprint,
+  normalizeErrorMessage,
+  normalizeStackFileForFingerprint,
+  normalizeStackFrame,
+  normalizeStackFunctionName,
+  isInAppStackFile,
+} from "./fingerprint.js";
 export { StateFlagsRegistry, BUILTIN_STATE_FLAG_RULES } from "./state-flags.js";
 export { normalizeTicketRef, attachTicketRef } from "./ticket-ref.js";
 export {

@@ -1,14 +1,22 @@
 import {
   DefaultScrubberPlugin,
   computeErrorFingerprint,
-  sanitizeStackFile,
+  normalizeStackFrame,
+  sanitizeRoute,
   type StackFrame,
 } from "@report-any/core";
 import type { ReplayPlan } from "./synthetic-fixtures.js";
 
+const DEFAULT_LOCATOR_TIMEOUT_MS = 5_000;
+const LOCATOR_POLL_INTERVAL_MS = 50;
+const READY_STATE_POLL_INTERVAL_MS = 50;
+const POST_LOOP_EXCEPTION_WAIT_MS = 250;
+const POST_LOOP_EXCEPTION_POLL_MS = 25;
+
 export interface CdpReplayOptions {
   cdp_url: string;
   timeout_ms?: number;
+  locator_timeout_ms?: number;
   slow_mo_ms?: number;
   expect_error?: boolean;
 }
@@ -48,6 +56,11 @@ interface CdpExceptionDetails {
     }>;
   };
 }
+
+type CdpCommandSender = (
+  method: string,
+  params?: Record<string, unknown>,
+) => Promise<Record<string, unknown>>;
 
 async function resolveCdpWebSocketUrl(rawCdpUrl: string, timeoutMs: number): Promise<string> {
   let parsed: URL;
@@ -92,6 +105,61 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function extractEvalValue(evalRes: Record<string, unknown>): unknown {
+  const resultObj = evalRes.result;
+  if (resultObj !== null && typeof resultObj === "object" && "value" in resultObj) {
+    return (resultObj as { value?: unknown }).value;
+  }
+  return undefined;
+}
+
+async function waitForDocumentComplete(
+  sendCommand: CdpCommandSender,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    const evalRes = await sendCommand("Runtime.evaluate", {
+      expression: "document.readyState",
+      returnByValue: true,
+    });
+    const value = extractEvalValue(evalRes);
+    // Tolerate minimal mock CDP servers that do not populate result.value.
+    if (value === undefined || value === "complete") {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      return;
+    }
+    await delay(READY_STATE_POLL_INTERVAL_MS);
+  }
+}
+
+async function waitForLocator(
+  sendCommand: CdpCommandSender,
+  selector: string,
+  timeoutMs: number,
+  intervalMs = LOCATOR_POLL_INTERVAL_MS,
+): Promise<void> {
+  const selJson = JSON.stringify(selector);
+  const expression = `Boolean(document.querySelector(${selJson}))`;
+  const deadline = Date.now() + timeoutMs;
+
+  for (;;) {
+    const evalRes = await sendCommand("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+    });
+    if (extractEvalValue(evalRes) === true) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Locator not found within ${timeoutMs}ms: ${selector}`);
+    }
+    await delay(intervalMs);
+  }
+}
+
 function buildStepExpression(selector: string, kind: "click" | "fill" | "submit", syntheticValue?: string): string {
   const selJson = JSON.stringify(selector);
   if (kind === "click") {
@@ -113,6 +181,7 @@ export async function runCdpReplay(
   }
 
   const timeoutMs = options.timeout_ms ?? 15_000;
+  const locatorTimeoutMs = options.locator_timeout_ms ?? DEFAULT_LOCATOR_TIMEOUT_MS;
   const slowMoMs = options.slow_mo_ms ?? 0;
   const expectError = Boolean(options.expect_error);
   const wsUrl = await resolveCdpWebSocketUrl(options.cdp_url, timeoutMs);
@@ -132,6 +201,50 @@ export async function runCdpReplay(
 
   let currentRoute: string | undefined;
   let lastTargetKey: string | undefined;
+  const loadWaiters = new Set<() => void>();
+
+  const registerLoadWaiter = (waitMs: number): { promise: Promise<void>; cancel: () => void } => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let waiter: (() => void) | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (waiter !== undefined) {
+        loadWaiters.delete(waiter);
+        waiter = undefined;
+      }
+    };
+
+    const promise = new Promise<void>((resolve) => {
+      waiter = () => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      loadWaiters.add(waiter);
+      timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      }, waitMs);
+    });
+
+    return {
+      promise,
+      cancel: () => {
+        settled = true;
+        cleanup();
+      },
+    };
+  };
 
   const ws = new globalThis.WebSocket(wsUrl);
 
@@ -173,6 +286,13 @@ export async function runCdpReplay(
       return;
     }
 
+    if (msg.method === "Page.loadEventFired") {
+      for (const resolveWaiter of Array.from(loadWaiters)) {
+        resolveWaiter();
+      }
+      return;
+    }
+
     if (msg.method === "Runtime.exceptionThrown" && msg.params && typeof msg.params === "object") {
       const params = msg.params as { exceptionDetails?: CdpExceptionDetails };
       if (params.exceptionDetails) {
@@ -185,7 +305,7 @@ export async function runCdpReplay(
     }
   });
 
-  const sendCommand = (
+  const sendCommand: CdpCommandSender = (
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> => {
@@ -203,6 +323,7 @@ export async function runCdpReplay(
 
   let executedSteps = 0;
   let skippedSteps = 0;
+  let fallbackPageRoute: string | undefined;
 
   try {
     await waitOpen;
@@ -211,8 +332,28 @@ export async function runCdpReplay(
 
     for (const step of plan.steps) {
       if (step.kind === "navigate" && step.url) {
-        currentRoute = step.parameterized_route ?? step.route;
-        await sendCommand("Page.navigate", { url: step.url });
+        currentRoute = sanitizeRoute(step.parameterized_route ?? step.route ?? step.url);
+        // Register Page.loadEventFired waiter before navigating so fast local responses are never missed.
+        const loadWait = registerLoadWaiter(Math.min(timeoutMs, 5_000));
+        let navRes: Record<string, unknown>;
+        try {
+          navRes = await sendCommand("Page.navigate", { url: step.url });
+        } catch (err) {
+          loadWait.cancel();
+          throw err;
+        }
+        if (typeof navRes.errorText === "string" && navRes.errorText.length > 0) {
+          loadWait.cancel();
+          throw new Error(`Error navegando a ${step.url}: ${navRes.errorText}`);
+        }
+        if (navRes.loaderId) {
+          await loadWait.promise;
+        } else {
+          const shortWait = registerLoadWaiter(Math.min(timeoutMs, 250));
+          loadWait.cancel();
+          await shortWait.promise;
+        }
+        await waitForDocumentComplete(sendCommand, Math.min(timeoutMs, 5_000));
         executedSteps += 1;
       } else if (step.kind === "click" || step.kind === "fill" || step.kind === "submit") {
         if (!step.locator.resolved || !step.locator.selector) {
@@ -220,6 +361,7 @@ export async function runCdpReplay(
           continue;
         }
         lastTargetKey = step.target_key;
+        await waitForLocator(sendCommand, step.locator.selector, locatorTimeoutMs);
         const expression = buildStepExpression(
           step.locator.selector,
           step.kind,
@@ -246,7 +388,33 @@ export async function runCdpReplay(
         await delay(slowMoMs);
       }
     }
+
+    if (expectError && rawExceptions.length === 0) {
+      const waitDeadline = Date.now() + POST_LOOP_EXCEPTION_WAIT_MS;
+      while (rawExceptions.length === 0 && Date.now() < waitDeadline) {
+        await delay(POST_LOOP_EXCEPTION_POLL_MS);
+      }
+    }
+
+    if (currentRoute === undefined && rawExceptions.length > 0) {
+      try {
+        const locRes = await sendCommand("Runtime.evaluate", {
+          expression: "location.pathname",
+          returnByValue: true,
+        });
+        const pathname = extractEvalValue(locRes);
+        if (typeof pathname === "string" && pathname.length > 0) {
+          fallbackPageRoute = sanitizeRoute(pathname);
+        }
+      } catch {
+        // Ignore if page context is unavailable.
+      }
+    }
   } finally {
+    for (const resolveWaiter of Array.from(loadWaiters)) {
+      resolveWaiter();
+    }
+    loadWaiters.clear();
     for (const [, entry] of pending) {
       clearTimeout(entry.timer);
       entry.reject(new Error("CDP session closed"));
@@ -267,9 +435,12 @@ export async function runCdpReplay(
       ?.split("\n")[0]
       ?.replace(/^[^:]+:\s*/, "")
       .trim();
+    const cleanedText = details.text
+      ?.replace(/^Uncaught(?:\s+\(in promise\))?(?:\s+[^:]+:)?\s*/, "")
+      .trim();
     const rawMessage =
-      (details.text && details.text !== "Uncaught" ? details.text : undefined) ||
       (descFirstLine && descFirstLine.length > 0 ? descFirstLine : undefined) ||
+      (cleanedText && cleanedText.length > 0 && cleanedText !== "Uncaught" ? cleanedText : undefined) ||
       details.text ||
       "Unhandled CDP exception";
 
@@ -277,23 +448,32 @@ export async function runCdpReplay(
     if (Array.isArray(details.stackTrace?.callFrames)) {
       for (const frame of details.stackTrace.callFrames) {
         if (typeof frame.url === "string" && frame.url.length > 0) {
-          const sanitized = sanitizeStackFile(frame.url);
-          rawFrames.push({
-            ...(frame.functionName ? { fn: frame.functionName } : {}),
-            file: sanitized,
-            ...(typeof frame.lineNumber === "number" ? { line: frame.lineNumber } : {}),
-            ...(typeof frame.columnNumber === "number" ? { column: frame.columnNumber } : {}),
-            in_app: !sanitized.includes("node_modules") && !sanitized.startsWith("node:"),
-          });
+          rawFrames.push(
+            normalizeStackFrame({
+              ...(frame.functionName ? { fn: frame.functionName } : {}),
+              file: frame.url,
+              ...(typeof frame.lineNumber === "number" && frame.lineNumber >= 0
+                ? { line: frame.lineNumber }
+                : {}),
+              ...(typeof frame.columnNumber === "number" && frame.columnNumber >= 0
+                ? { column: frame.columnNumber }
+                : {}),
+            }),
+          );
         }
       }
     } else if (typeof details.url === "string" && details.url.length > 0) {
-      rawFrames.push({
-        file: sanitizeStackFile(details.url),
-        ...(typeof details.lineNumber === "number" ? { line: details.lineNumber } : {}),
-        ...(typeof details.columnNumber === "number" ? { column: details.columnNumber } : {}),
-        in_app: true,
-      });
+      rawFrames.push(
+        normalizeStackFrame({
+          file: details.url,
+          ...(typeof details.lineNumber === "number" && details.lineNumber >= 0
+            ? { line: details.lineNumber }
+            : {}),
+          ...(typeof details.columnNumber === "number" && details.columnNumber >= 0
+            ? { column: details.columnNumber }
+            : {}),
+        }),
+      );
     }
 
     const scrubbedError = scrubber.scrub({
@@ -302,6 +482,8 @@ export async function runCdpReplay(
       ...(rawFrames.length > 0 ? { stack_frames: rawFrames } : {}),
     }).value;
 
+    const resolvedRoute =
+      item.route !== undefined ? sanitizeRoute(item.route) : fallbackPageRoute;
     const candidateTargets = Array.from(
       new Set([item.targetKey ?? "runtime.error", "runtime.error"]),
     );
@@ -309,7 +491,7 @@ export async function runCdpReplay(
     for (const targetKey of candidateTargets) {
       const fp = await computeErrorFingerprint({
         error: scrubbedError,
-        ...(item.route !== undefined ? { route: item.route } : {}),
+        ...(resolvedRoute !== undefined ? { route: resolvedRoute } : {}),
         target_key: targetKey,
       });
       fingerprints.push(fp);
