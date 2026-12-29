@@ -25,6 +25,8 @@ import type {
   KeyResolverElement,
   NavigationTargetLike,
   ScrubberPlugin,
+  TransportAdapter,
+  TransportContext,
 } from "../src/types.js";
 
 const SAMPLE_JWT =
@@ -634,5 +636,85 @@ describe("Reporter E2E anti-leak pipeline", () => {
     });
     assert.equal(afterClear.subject, undefined);
     reporter.destroy();
+  });
+
+  it("forwards now_ms and signal in Reporter.flushQueue while preserving zero-arg behavior (F-18)", async () => {
+    let clock = 1_000;
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    let shouldRetry = true;
+
+    const inner: TransportAdapter = {
+      name: "spy-inner",
+      async send(_report, ctx: TransportContext) {
+        seenSignals.push(ctx.signal);
+        if (shouldRetry) {
+          return { ok: false, status_code: 503, retryable: true, error_message: "down" };
+        }
+        return { ok: true, status_code: 200, retryable: false };
+      },
+    };
+
+    const offlineTransport = new OfflineStorageTransport({
+      inner,
+      is_online: () => true,
+      queue_options: {
+        base_backoff_ms: 500,
+        max_attempts: 3,
+        jitter_ratio: 0,
+        now: () => clock,
+        random: () => 0.5,
+      },
+    });
+
+    const reporter = createReporter({
+      app: { name: "flush-app", version: "1.0.0", platform: "node" },
+      transport: offlineTransport,
+    });
+
+    // Zero-argument backwards-compatible call on empty queue
+    assert.deepEqual(await reporter.flushQueue(), { sent: 0, failed: 0, remaining: 0 });
+
+    // Trigger retryable failure so item is queued with next_attempt_at = 1_500
+    const queued = await reporter.submitReport({ category: "ui.flush_check" });
+    assert.equal(queued.queued, true);
+    seenSignals.length = 0;
+
+    shouldRetry = false;
+    const controller = new AbortController();
+
+    // Before due time (now_ms: 1_200 < 1_500), nothing is sent
+    const earlyFlush = await reporter.flushQueue({ now_ms: 1_200, signal: controller.signal });
+    assert.deepEqual(earlyFlush, { sent: 0, failed: 0, remaining: 1 });
+    assert.equal(seenSignals.length, 0);
+
+    // At due time (now_ms: 1_500), item is sent and exact AbortSignal is forwarded
+    const dueFlush = await reporter.flushQueue({ now_ms: 1_500, signal: controller.signal });
+    assert.deepEqual(dueFlush, { sent: 1, failed: 0, remaining: 0 });
+    assert.equal(seenSignals.length, 1);
+    assert.equal(seenSignals[0], controller.signal);
+    assert.equal(seenSignals[0]?.aborted, false);
+
+    // Non-flushable transport emits queue:flushed with zero counts
+    const flushedEvents: Array<{ sent: number; failed: number; remaining: number }> = [];
+    const plainReporter = createReporter({
+      app: { name: "plain-app", version: "1.0.0", platform: "node" },
+      transport: inner,
+    });
+    plainReporter.on("queue:flushed", (payload) => flushedEvents.push(payload));
+    const plainResult = await plainReporter.flushQueue({ now_ms: 2_000, signal: controller.signal });
+    assert.deepEqual(plainResult, { sent: 0, failed: 0, remaining: 0 });
+    assert.deepEqual(flushedEvents, [{ sent: 0, failed: 0, remaining: 0 }]);
+
+    // Verify aborted signal identity is preserved
+    shouldRetry = true;
+    await reporter.submitReport({ category: "ui.flush_abort_check" });
+    seenSignals.length = 0;
+    shouldRetry = false;
+    const abortedController = new AbortController();
+    abortedController.abort();
+    await reporter.flushQueue({ now_ms: 5_000, signal: abortedController.signal });
+    assert.equal(seenSignals.length, 1);
+    assert.equal(seenSignals[0], abortedController.signal);
+    assert.equal(seenSignals[0]?.aborted, true);
   });
 });

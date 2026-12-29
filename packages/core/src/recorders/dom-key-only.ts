@@ -18,6 +18,30 @@ const DEFAULT_DOM_EVENTS: readonly ("click" | "input" | "change" | "submit")[] =
   "submit",
 ];
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "image",
+  "file",
+  "hidden",
+]);
+
+function isTextLikeControl(el: KeyResolverElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === "textarea") {
+    return true;
+  }
+  if (tag === "input") {
+    const inputType = (el.getAttribute("type") ?? "text").trim().toLowerCase();
+    return inputType.length === 0 || !NON_TEXT_INPUT_TYPES.has(inputType);
+  }
+  const contentEditable = el.getAttribute("contenteditable");
+  return contentEditable !== null && contentEditable.toLowerCase() !== "false";
+}
+
 function isKeyResolverElement(value: unknown): value is KeyResolverElement {
   if (value === null || typeof value !== "object") {
     return false;
@@ -47,6 +71,11 @@ export class DomKeyOnlyRecorder implements RecorderPlugin {
   private readonly capture: boolean;
   private activeTarget: DomEventTargetLike | null = null;
   private listeners: Array<{ type: string; listener: (event: DomEventLike) => void }> = [];
+  private lastInteraction: {
+    eventType: "click" | "input" | "change" | "submit";
+    element: KeyResolverElement;
+    targetKey: string;
+  } | null = null;
 
   constructor(options: DomKeyOnlyRecorderOptions = {}) {
     this.explicitTarget = options.target;
@@ -68,6 +97,7 @@ export class DomKeyOnlyRecorder implements RecorderPlugin {
     const target = rawTarget as DomEventTargetLike;
     this.activeTarget = target;
     this.listeners = [];
+    this.lastInteraction = null;
 
     for (const eventType of this.events) {
       const listener = (event: DomEventLike) => {
@@ -82,6 +112,45 @@ export class DomKeyOnlyRecorder implements RecorderPlugin {
         if (resolved === null) {
           return;
         }
+
+        const isSameControl =
+          this.lastInteraction !== null &&
+          (this.lastInteraction.element === eventTarget ||
+            this.lastInteraction.targetKey === resolved.target_key);
+
+        // Coalesce consecutive input + change on the same control (and consecutive input events on text-like controls).
+        if (
+          eventType === "change" &&
+          isSameControl &&
+          this.lastInteraction?.eventType === "input" &&
+          isTextLikeControl(eventTarget)
+        ) {
+          this.lastInteraction = {
+            eventType: "change",
+            element: eventTarget,
+            targetKey: resolved.target_key,
+          };
+          return;
+        }
+        if (
+          eventType === "input" &&
+          isSameControl &&
+          this.lastInteraction?.eventType === "input" &&
+          isTextLikeControl(eventTarget)
+        ) {
+          this.lastInteraction = {
+            eventType: "input",
+            element: eventTarget,
+            targetKey: resolved.target_key,
+          };
+          return;
+        }
+
+        this.lastInteraction = {
+          eventType,
+          element: eventTarget,
+          targetKey: resolved.target_key,
+        };
         ctx.record({
           type: "ui",
           action: mapDomAction(eventType),
@@ -104,6 +173,7 @@ export class DomKeyOnlyRecorder implements RecorderPlugin {
       target.removeEventListener(type, listener, { capture: this.capture });
     }
     this.listeners = [];
+    this.lastInteraction = null;
     this.activeTarget = null;
   }
 }

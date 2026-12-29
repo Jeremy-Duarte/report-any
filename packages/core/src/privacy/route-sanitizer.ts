@@ -16,29 +16,62 @@ function stripToPathname(rawUrl: string): string {
     return "/";
   }
 
-  let candidate = trimmed;
+  let pathnamePart = trimmed;
+  let hashPart = "";
 
   // Strip scheme + authority (including user:pass@ credentials) when present.
-  const schemeMatch = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(candidate);
+  const schemeMatch = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(trimmed);
   if (schemeMatch !== null) {
     try {
-      const parsed = new URL(candidate);
-      candidate = parsed.pathname;
+      const parsed = new URL(trimmed);
+      pathnamePart = parsed.pathname;
+      hashPart = parsed.hash;
     } catch {
-      const afterScheme = candidate.slice(schemeMatch[0].length);
+      const afterScheme = trimmed.slice(schemeMatch[0].length);
       const slashIndex = afterScheme.indexOf("/");
-      candidate = slashIndex === -1 ? "/" : afterScheme.slice(slashIndex);
+      const hashIndex = afterScheme.indexOf("#");
+      if (slashIndex === -1) {
+        pathnamePart = "/";
+        hashPart = hashIndex === -1 ? "" : afterScheme.slice(hashIndex);
+      } else if (hashIndex !== -1 && hashIndex < slashIndex) {
+        pathnamePart = "/";
+        hashPart = afterScheme.slice(hashIndex);
+      } else {
+        const pathAndRest = afterScheme.slice(slashIndex);
+        const innerHashIdx = pathAndRest.indexOf("#");
+        if (innerHashIdx === -1) {
+          pathnamePart = pathAndRest;
+        } else {
+          pathnamePart = pathAndRest.slice(0, innerHashIdx);
+          hashPart = pathAndRest.slice(innerHashIdx);
+        }
+      }
+    }
+  } else {
+    const hashIndex = trimmed.indexOf("#");
+    if (hashIndex !== -1) {
+      pathnamePart = trimmed.slice(0, hashIndex);
+      hashPart = trimmed.slice(hashIndex);
     }
   }
 
-  // Strip query string and fragment strictly.
+  let candidate: string;
+  if (hashPart.startsWith("#/")) {
+    candidate = hashPart.slice(1);
+  } else if (hashPart.startsWith("#!/")) {
+    candidate = hashPart.slice(2);
+  } else {
+    candidate = pathnamePart;
+  }
+
+  // Strip query string and any secondary fragment strictly.
   const queryIndex = candidate.indexOf("?");
   if (queryIndex !== -1) {
     candidate = candidate.slice(0, queryIndex);
   }
-  const hashIndex = candidate.indexOf("#");
-  if (hashIndex !== -1) {
-    candidate = candidate.slice(0, hashIndex);
+  const secondaryHashIndex = candidate.indexOf("#");
+  if (secondaryHashIndex !== -1) {
+    candidate = candidate.slice(0, secondaryHashIndex);
   }
 
   // Collapse duplicate slashes and ensure leading slash.

@@ -69,7 +69,7 @@ También puede invocarse desde el bundle standalone sin `node_modules`:
 | `build_repro_steps` | `{ filename }` | Pasos legibles de reproducción derivados de `breadcrumbs` y `route` |
 | `build_replay_plan` | `{ filename, base_url, route_params?, fixtures? }` | Plan JSON determinístico con locators y fixtures sintéticos |
 | `export_test_snippet` | `{ filename, framework: "playwright" \| "cypress", base_url, route_params?, fixtures?, mode?, strict_locators? }` | Código fuente del test como texto (sin escribir a disco) |
-| `audit_privacy_and_coverage` | `{ reports_subpath?, ui_subpath?, min_coverage? }` | Hallazgos de privacidad + cobertura `data-ra-key` |
+| `audit_privacy_and_coverage` | `{ reports_subpath?, ui_subpath?, min_coverage?, exclude_patterns? }` | Hallazgos de privacidad + cobertura `data-ra-key` (por defecto fail-closed sobre todo `*.json`; `exclude_patterns` es opt-in, ej. `["*.meta.json"]`) |
 | `validate_report_payload` | `{ payload, naming_convention? }` | Resultado de normalización + validación contra `schema/report.v1.json` y scrubber |
 | `generate_integration_snippet` | `{ stack, privacy_mode?, naming_convention?, with_sidecar_example? }` | Snippets seguros Key-Only adaptados al stack |
 

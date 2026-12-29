@@ -138,6 +138,12 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         reports_subpath: { type: "string" },
         ui_subpath: { type: "string" },
         min_coverage: { type: "number", minimum: 0, maximum: 100 },
+        exclude_patterns: {
+          type: "array",
+          items: { type: "string", minLength: 1 },
+          description:
+            "Patrones glob opt-in para excluir archivos JSON auxiliares (ej. [\"*.meta.json\"]). Por defecto no se excluye ningun archivo.",
+        },
       },
     },
   },
@@ -186,6 +192,30 @@ function asStringMap(value: unknown, field: string): Record<string, string> {
       throw new McpProtocolError(JSON_RPC_ERRORS.INVALID_PARAMS, `${field}.${k} debe ser string.`);
     }
     out[k] = v;
+  }
+  return out;
+}
+
+function asNonEmptyStringArray(value: unknown, field: string): string[] {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    throw new McpProtocolError(
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+      `${field} debe ser un arreglo de strings no vacios.`,
+    );
+  }
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (typeof item !== "string" || item.trim().length === 0) {
+      throw new McpProtocolError(
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+        `${field}[${i}] debe ser un string no vacio.`,
+      );
+    }
+    out.push(item);
   }
   return out;
 }
@@ -414,6 +444,11 @@ export async function callMcpTool(
         typeof args.min_coverage === "number" && Number.isFinite(args.min_coverage)
           ? args.min_coverage
           : undefined;
+      const excludePatterns = asNonEmptyStringArray(args.exclude_patterns, "exclude_patterns");
+      const reportAuditOptions = {
+        confinedRootReal: ctx.reportsDirReal,
+        ...(excludePatterns.length > 0 ? { excludePatterns } : {}),
+      };
 
       if (args.reports_subpath !== undefined) {
         if (typeof args.reports_subpath !== "string") {
@@ -424,15 +459,11 @@ export async function callMcpTool(
           args.reports_subpath,
           "reports_subpath",
         );
-        const res = await auditReportsPath(reportsTarget, {
-          confinedRootReal: ctx.reportsDirReal,
-        });
+        const res = await auditReportsPath(reportsTarget, reportAuditOptions);
         reportsScanned = res.files_scanned;
         findings.push(...res.findings);
       } else {
-        const res = await auditReportsPath(ctx.reportsDirReal, {
-          confinedRootReal: ctx.reportsDirReal,
-        });
+        const res = await auditReportsPath(ctx.reportsDirReal, reportAuditOptions);
         reportsScanned = res.files_scanned;
         findings.push(...res.findings);
       }
@@ -464,7 +495,9 @@ export async function callMcpTool(
       return formatToolJson({
         reports_files_scanned: reportsScanned,
         ui: uiSummary,
-        privacy_clean: !findings.some((f) => f.category === "privacy" || f.category === "schema"),
+        privacy_clean: !findings.some(
+          (f) => (f.category === "privacy" || f.category === "schema") && f.severity === "error",
+        ),
         findings,
       });
     }

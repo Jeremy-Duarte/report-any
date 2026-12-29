@@ -7,11 +7,14 @@
 ```sh
 report-any audit \
   --reports ./fixtures/reports \
+  --exclude '*.meta.json' \
   --ui ./src \
   --allowlist ./report-any.allowlist.json \
   --min-coverage 85 \
   --format sarif > report-any.sarif
 ```
+
+Por defecto, `report-any audit --reports <dir>` valida de forma fail-closed **todo** archivo `*.json` del directorio (y emite una pista `non-report-json-hint` cuando un JSON carece de `schema_version`/`report_id`). Usa `--exclude <glob>` (opt-in y repetible, ej. `--exclude '*.meta.json' --exclude 'aux/*.json'`) únicamente para omitir archivos auxiliares conocidos.
 
 ### Códigos de salida exactos
 

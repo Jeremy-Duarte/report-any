@@ -41,6 +41,104 @@ export interface BuildReplayPlanOptions {
   route_params?: Readonly<Record<string, string>>;
 }
 
+function splitTargetKeySegments(targetKey: string): string[] {
+  return targetKey
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[._:-]+/)
+    .filter(Boolean);
+}
+
+function matchSegmentFixture(segment: string): string | null {
+  if (
+    segment === "email" ||
+    segment === "mail" ||
+    segment.startsWith("email") ||
+    segment.endsWith("email")
+  ) {
+    return "qa+user@example.invalid";
+  }
+  if (
+    segment === "phone" ||
+    segment === "mobile" ||
+    segment === "tel" ||
+    segment === "telephone" ||
+    segment.includes("phone") ||
+    segment.includes("mobile")
+  ) {
+    return "0000000000";
+  }
+  if (
+    segment === "search" ||
+    segment === "query" ||
+    segment.startsWith("search") ||
+    segment.startsWith("query")
+  ) {
+    return "sample-query";
+  }
+  if (
+    segment === "password" ||
+    segment === "passwd" ||
+    segment === "pwd" ||
+    segment.includes("password") ||
+    segment.includes("passwd")
+  ) {
+    return "SyntheticTest!00";
+  }
+  if (
+    segment === "code" ||
+    segment === "otp" ||
+    segment === "pin" ||
+    segment === "passcode" ||
+    segment === "zipcode" ||
+    segment === "postalcode"
+  ) {
+    return "000000";
+  }
+  if (
+    segment === "url" ||
+    segment === "site" ||
+    segment === "website" ||
+    segment === "homepage" ||
+    segment.endsWith("url")
+  ) {
+    return "https://example.invalid";
+  }
+  if (
+    segment === "date" ||
+    segment === "birthdate" ||
+    segment === "startdate" ||
+    segment === "enddate" ||
+    segment === "duedate" ||
+    segment === "dob"
+  ) {
+    return "2026-01-15";
+  }
+  if (
+    segment === "name" ||
+    segment === "holder" ||
+    segment === "user" ||
+    segment === "username" ||
+    segment === "fullname" ||
+    segment === "firstname" ||
+    segment === "lastname" ||
+    segment === "cardholder"
+  ) {
+    return "QA Synthetic User";
+  }
+  if (
+    segment === "amount" ||
+    segment === "price" ||
+    segment === "qty" ||
+    segment === "quantity" ||
+    segment === "count"
+  ) {
+    return "1";
+  }
+  return null;
+}
+
 export function getSyntheticFixtureValue(
   targetKey: string,
   overrides: Readonly<Record<string, string>> = {},
@@ -49,35 +147,12 @@ export function getSyntheticFixtureValue(
     return overrides[targetKey] ?? "";
   }
 
-  const lower = targetKey.toLowerCase();
-  const suffix = lower.split(/[._:-]/).pop() ?? lower;
-
-  if (suffix.includes("email") || suffix.includes("mail")) {
-    return "qa+user@example.invalid";
-  }
-  if (suffix.includes("phone") || suffix.includes("mobile") || suffix.includes("tel")) {
-    return "0000000000";
-  }
-  if (suffix.includes("search") || suffix.includes("query")) {
-    return "sample-query";
-  }
-  if (suffix.includes("password") || suffix.includes("passwd") || suffix.includes("pwd")) {
-    return "SyntheticTest!00";
-  }
-  if (suffix.includes("code") || suffix.includes("otp") || suffix.includes("pin")) {
-    return "000000";
-  }
-  if (suffix.includes("url") || suffix.includes("site")) {
-    return "https://example.invalid";
-  }
-  if (suffix.includes("date")) {
-    return "2026-01-15";
-  }
-  if (suffix.includes("name") || suffix.includes("holder") || suffix.includes("user")) {
-    return "QA Synthetic User";
-  }
-  if (suffix.includes("amount") || suffix.includes("price") || suffix.includes("qty") || suffix.includes("count")) {
-    return "1";
+  const segments = splitTargetKeySegments(targetKey);
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const matched = matchSegmentFixture(segments[i] ?? "");
+    if (matched !== null) {
+      return matched;
+    }
   }
   return `fixture-${deterministicHash6(targetKey)}`;
 }

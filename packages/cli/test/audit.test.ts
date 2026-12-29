@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runCli } from "../src/bin.js";
 import {
   SCHEMA_EXAMPLES_DIR,
   createMemoryIo,
+  loadExampleJson,
   withTempDir,
   writeJson,
 } from "./test-helpers.js";
@@ -360,6 +361,68 @@ describe("report-any audit", () => {
       ]);
       const unsafe = out.findings.find((f) => f.rule_id === "unsafe-dynamic-ra-key");
       assert.equal(unsafe?.line, 11);
+    });
+  });
+
+  it("fails closed by default on auxiliary JSON with diagnostic hint and supports opt-in repeatable --exclude (F-19)", async () => {
+    await withTempDir(async (dir) => {
+      await mkdir(join(dir, "sub"), { recursive: true });
+      await mkdir(join(dir, "aux"), { recursive: true });
+
+      const validReport = await loadExampleJson("valid-full.v1.json");
+      await writeJson(join(dir, "valid.json"), validReport);
+      await writeJson(join(dir, "run.meta.json"), { runner: "bench", duration_ms: 120 });
+      await writeJson(join(dir, "sub", "extra.meta.json"), { note: "nested aux" });
+      await writeJson(join(dir, "aux", "summary.json"), { ok: true });
+
+      // 1. Default fail-closed: scans all 4 JSON files and emits schema-violation + non-report-json-hint.
+      const defaultMem = createMemoryIo(dir);
+      const defaultCode = await runCli(["audit", "--reports", dir, "--format", "json"], defaultMem.io);
+      assert.equal(defaultCode, 2);
+      const defaultOut = JSON.parse(defaultMem.getStdout()) as {
+        reports_files_scanned: number;
+        findings: Array<{ rule_id: string; severity: string; message: string }>;
+      };
+      assert.equal(defaultOut.reports_files_scanned, 4);
+      assert.ok(defaultOut.findings.some((f) => f.rule_id === "schema-violation" && f.severity === "error"));
+      const hint = defaultOut.findings.find((f) => f.rule_id === "non-report-json-hint");
+      assert.ok(hint, "expected non-report-json-hint finding");
+      assert.equal(hint.severity, "note");
+      assert.ok(hint.message.includes("--exclude '*.meta.json'"));
+
+      // 2. Opt-in repeatable --exclude excludes matching files including nested subdirs.
+      const exclMem = createMemoryIo(dir);
+      const exclCode = await runCli(
+        ["audit", "--reports", dir, "--exclude", "*.meta.json", "--exclude", "aux/*.json", "--format", "json"],
+        exclMem.io,
+      );
+      assert.equal(exclCode, 0, exclMem.getStdout() + exclMem.getStderr());
+      const exclOut = JSON.parse(exclMem.getStdout()) as {
+        reports_files_scanned: number;
+        findings: Array<{ rule_id: string }>;
+      };
+      assert.equal(exclOut.reports_files_scanned, 1);
+      assert.equal(exclOut.findings.length, 0);
+
+      // 3. Non-excluded malformed report still fails closed with exit 2.
+      await writeJson(join(dir, "broken.json"), { schema_version: "1.0", bad_field: true });
+      const brokenMem = createMemoryIo(dir);
+      const brokenCode = await runCli(
+        ["audit", "--reports", dir, "--exclude", "*.meta.json", "--exclude", "aux/*.json", "--format", "json"],
+        brokenMem.io,
+      );
+      assert.equal(brokenCode, 2);
+      const brokenOut = JSON.parse(brokenMem.getStdout()) as {
+        reports_files_scanned: number;
+        findings: Array<{ rule_id: string; severity: string }>;
+      };
+      assert.equal(brokenOut.reports_files_scanned, 2);
+      assert.ok(brokenOut.findings.some((f) => f.rule_id === "schema-violation" && f.severity === "error"));
+
+      // 4. Empty --exclude pattern is rejected with exit 1.
+      const emptyMem = createMemoryIo(dir);
+      const emptyCode = await runCli(["audit", "--reports", dir, "--exclude", ""], emptyMem.io);
+      assert.equal(emptyCode, 1);
     });
   });
 });

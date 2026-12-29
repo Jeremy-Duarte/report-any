@@ -29,7 +29,7 @@ Comandos:
   inspect      <file> [--format human|json] [--strict]
   send         <file> --endpoint <url> [--hmac-secret-env <VAR>] [--key-id <id>]
                [--naming-convention snake_case|camelCase] [--timeout-ms <ms>] [--dry-run]
-  audit        [--reports <path>] [--ui <path>] [--allowlist <file>]
+  audit        [--reports <path>] [--exclude <glob>]... [--ui <path>] [--allowlist <file>]
                [--min-coverage <pct>] [--format human|json|sarif] [--fail-on-warning]
   export-test  <report-file> --framework playwright|cypress [--base-url <url>]
                [--out <file>] [--fixtures <json>] [--route-params <k=v,...>]

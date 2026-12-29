@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { PARAMETERIZED_ROUTE_RE } from "../src/privacy/invariants.js";
 import { resolveTargetKey } from "../src/privacy/key-resolver.js";
 import { sanitizeRoute } from "../src/privacy/route-sanitizer.js";
 import { DomKeyOnlyRecorder } from "../src/recorders/dom-key-only.js";
@@ -368,5 +369,194 @@ describe("Key-Only Recorders", () => {
 
     recorder.stop();
     assert.equal(host.fetch, originalFetch);
+  });
+
+  it("NetworkMetaRecorder avoids duplicating leading api prefix in target_key (F-15)", async () => {
+    const harness = createContextHarness();
+    const host: FetchHostLike = {
+      fetch: async () => ({ status: 200 }) as Response,
+    };
+    const recorder = new NetworkMetaRecorder({ host });
+    recorder.start(harness.ctx);
+
+    const urls = [
+      "https://app.example.com/",
+      "https://app.example.com/api",
+      "https://app.example.com/api/",
+      "https://app.example.com/API",
+      "https://app.example.com/api/bench-ping",
+      "https://app.example.com/api/pos-check",
+      "https://app.example.com/api/tags",
+      "https://app.example.com/api/articles",
+      "https://app.example.com/api/orders/42",
+      "https://app.example.com/api/api/ping",
+      "https://app.example.com/api-v2/orders",
+      "https://app.example.com/v1/orders",
+    ];
+    for (const url of urls) {
+      await host.fetch(url);
+    }
+
+    assert.deepEqual(
+      harness.records.map((r) => ({ route: r.route, target_key: r.target_key })),
+      [
+        { route: "/", target_key: "api.root" },
+        { route: "/api", target_key: "api.root" },
+        { route: "/api", target_key: "api.root" },
+        { route: "/API", target_key: "api.root" },
+        { route: "/api/bench-ping", target_key: "api.bench-ping" },
+        { route: "/api/pos-check", target_key: "api.pos-check" },
+        { route: "/api/tags", target_key: "api.tags" },
+        { route: "/api/articles", target_key: "api.articles" },
+        { route: "/api/orders/:id", target_key: "api.orders.id" },
+        { route: "/api/api/ping", target_key: "api.api.ping" },
+        { route: "/api-v2/orders", target_key: "api.api-v2.orders" },
+        { route: "/v1/orders", target_key: "api.v1.orders" },
+      ],
+    );
+
+    recorder.stop();
+  });
+
+  it("DomKeyOnlyRecorder coalesces input + change on text controls while preserving select/checkbox/radio (F-16)", () => {
+    const bus = createFakeEventTarget<DomEventLike>();
+    const harness = createContextHarness();
+    const recorder = new DomKeyOnlyRecorder({ target: bus.target as DomEventTargetLike });
+    recorder.start(harness.ctx);
+
+    const emailInput = createTrappedElement("INPUT", {
+      type: "email",
+      "data-ra-key": "bench.email_input",
+    });
+    const emailInputRerendered = createTrappedElement("INPUT", {
+      type: "email",
+      "data-ra-key": "bench.email_input",
+    });
+    const notesTextarea = createTrappedElement("TEXTAREA", {
+      "data-ra-key": "bench.notes",
+    });
+    const selectEl = createTrappedElement("SELECT", {
+      "data-ra-key": "bench.role_select",
+    });
+    const checkboxEl = createTrappedElement("INPUT", {
+      type: "checkbox",
+      "data-ra-key": "bench.agree_check",
+    });
+    const radioEl = createTrappedElement("INPUT", {
+      type: "radio",
+      "data-ra-key": "bench.plan_radio",
+    });
+    const submitBtn = createTrappedElement("BUTTON", {
+      "data-ra-key": "bench.submit_btn",
+    });
+    const unkeyedDiv = createTrappedElement("DIV", {});
+
+    // input + input + unkeyed click + change on same target_key coalesces to 1 breadcrumb
+    bus.dispatch("input", createTrappedEvent(emailInput));
+    bus.dispatch("input", createTrappedEvent(emailInput));
+    bus.dispatch("click", createTrappedEvent(unkeyedDiv));
+    bus.dispatch("change", createTrappedEvent(emailInputRerendered));
+
+    // Fresh input + change after previous edit completed emits a new interaction
+    bus.dispatch("input", createTrappedEvent(emailInput));
+    bus.dispatch("change", createTrappedEvent(emailInput));
+
+    // Switching to another control resets coalescing
+    bus.dispatch("input", createTrappedEvent(notesTextarea));
+    bus.dispatch("change", createTrappedEvent(notesTextarea));
+    bus.dispatch("click", createTrappedEvent(submitBtn));
+    bus.dispatch("input", createTrappedEvent(notesTextarea));
+    bus.dispatch("change", createTrappedEvent(notesTextarea));
+
+    // select, checkbox, radio change events are always preserved
+    bus.dispatch("change", createTrappedEvent(selectEl));
+    bus.dispatch("change", createTrappedEvent(selectEl));
+    bus.dispatch("change", createTrappedEvent(checkboxEl));
+    bus.dispatch("change", createTrappedEvent(radioEl));
+
+    assert.deepEqual(
+      harness.records.map((r) => ({ action: r.action, target_key: r.target_key })),
+      [
+        { action: "input.interacted", target_key: "bench.email_input" },
+        { action: "input.interacted", target_key: "bench.email_input" },
+        { action: "input.interacted", target_key: "bench.notes" },
+        { action: "click", target_key: "bench.submit_btn" },
+        { action: "input.interacted", target_key: "bench.notes" },
+        { action: "input.interacted", target_key: "bench.role_select" },
+        { action: "input.interacted", target_key: "bench.role_select" },
+        { action: "input.interacted", target_key: "bench.agree_check" },
+        { action: "input.interacted", target_key: "bench.plan_radio" },
+      ],
+    );
+
+    recorder.stop();
+  });
+
+  it("NavigationRecorder preserves hash routes and deduplicates consecutive identical routes (F-16)", () => {
+    const bus = createFakeEventTarget<unknown>();
+    let locationState: { pathname: string; href?: string; hash?: string } = {
+      pathname: "/",
+      hash: "#/active",
+    };
+
+    const target: NavigationTargetLike = {
+      ...bus.target,
+      get location() {
+        return locationState;
+      },
+    };
+
+    const harness = createContextHarness();
+    const recorder = new NavigationRecorder({ target, record_initial: true });
+    recorder.start(harness.ctx);
+
+    // Consecutive hashchange + popstate on #/active emit nothing extra
+    bus.dispatch("hashchange", {});
+    bus.dispatch("popstate", {});
+
+    // Navigate to #/completed via href with query secret
+    locationState = {
+      pathname: "/",
+      href: "https://app.example.com/#/completed?token=secret123",
+    };
+    bus.dispatch("hashchange", {});
+    bus.dispatch("popstate", {});
+
+    // Navigate to #/users/42
+    locationState = {
+      pathname: "/",
+      href: "https://app.example.com/#/users/42?email=alice@example.com#section",
+    };
+    bus.dispatch("hashchange", {});
+
+    // Back to #/active emits again because route changed
+    locationState = { pathname: "/", hash: "#/active" };
+    bus.dispatch("hashchange", {});
+
+    // Root hash #/
+    locationState = { pathname: "/", href: "https://app.example.com/#/" };
+    bus.dispatch("hashchange", {});
+    bus.dispatch("popstate", {});
+
+    const serialized = JSON.stringify(harness.records);
+    assert.equal(serialized.includes("secret123"), false);
+    assert.equal(serialized.includes("alice@example.com"), false);
+
+    for (const rec of harness.records) {
+      assert.ok(rec.route !== undefined && PARAMETERIZED_ROUTE_RE.test(rec.route));
+    }
+
+    assert.deepEqual(
+      harness.records.map((r) => ({ route: r.route, target_key: r.target_key })),
+      [
+        { route: "/active", target_key: "route.active" },
+        { route: "/completed", target_key: "route.completed" },
+        { route: "/users/:id", target_key: "route.users.id" },
+        { route: "/active", target_key: "route.active" },
+        { route: "/", target_key: "route.root" },
+      ],
+    );
+
+    recorder.stop();
   });
 });
