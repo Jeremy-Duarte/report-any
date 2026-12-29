@@ -369,4 +369,51 @@ describe("Key-Only Recorders", () => {
     recorder.stop();
     assert.equal(host.fetch, originalFetch);
   });
+
+  it("NetworkMetaRecorder avoids duplicating leading api prefix in target_key (F-15)", async () => {
+    const harness = createContextHarness();
+    const host: FetchHostLike = {
+      fetch: async () => ({ status: 200 }) as Response,
+    };
+    const recorder = new NetworkMetaRecorder({ host });
+    recorder.start(harness.ctx);
+
+    const urls = [
+      "https://app.example.com/",
+      "https://app.example.com/api",
+      "https://app.example.com/api/",
+      "https://app.example.com/API",
+      "https://app.example.com/api/bench-ping",
+      "https://app.example.com/api/pos-check",
+      "https://app.example.com/api/tags",
+      "https://app.example.com/api/articles",
+      "https://app.example.com/api/orders/42",
+      "https://app.example.com/api/api/ping",
+      "https://app.example.com/api-v2/orders",
+      "https://app.example.com/v1/orders",
+    ];
+    for (const url of urls) {
+      await host.fetch(url);
+    }
+
+    assert.deepEqual(
+      harness.records.map((r) => ({ route: r.route, target_key: r.target_key })),
+      [
+        { route: "/", target_key: "api.root" },
+        { route: "/api", target_key: "api.root" },
+        { route: "/api", target_key: "api.root" },
+        { route: "/API", target_key: "api.root" },
+        { route: "/api/bench-ping", target_key: "api.bench-ping" },
+        { route: "/api/pos-check", target_key: "api.pos-check" },
+        { route: "/api/tags", target_key: "api.tags" },
+        { route: "/api/articles", target_key: "api.articles" },
+        { route: "/api/orders/:id", target_key: "api.orders.id" },
+        { route: "/api/api/ping", target_key: "api.api.ping" },
+        { route: "/api-v2/orders", target_key: "api.api-v2.orders" },
+        { route: "/v1/orders", target_key: "api.v1.orders" },
+      ],
+    );
+
+    recorder.stop();
+  });
 });

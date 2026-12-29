@@ -25,12 +25,21 @@ const ALLOWED_HTTP_METHODS = new Set<HttpMethod>([
 ]);
 
 function apiTargetKey(route: ParameterizedRoute): SemanticKey {
-  if (route === "/") {
+  const trimmedPath = route.toLowerCase().replace(/^\/+|\/+$/g, "");
+  if (trimmedPath.length === 0) {
     return "api.root";
   }
-  const normalized = route
-    .toLowerCase()
-    .replace(/^\/+|\/+$/g, "")
+
+  const segments = trimmedPath.split("/").filter(Boolean);
+  if (segments[0] === "api") {
+    segments.shift();
+    if (segments.length === 0) {
+      return "api.root";
+    }
+  }
+
+  const normalized = segments
+    .join(".")
     .replace(/:/g, "")
     .replace(/[^a-z0-9._-]+/g, ".")
     .replace(/\.{2,}/g, ".")
