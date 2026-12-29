@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "report_id": "550e8400-e29b-41d4-a716-446655440001",
+  "created_at": "2026-12-28T21:15:00Z",
+  "category": "auth.login_failed",
+  "user_note": "No deberia permitirse en modo key-only",
+  "app": {
+    "name": "demo-app",
+    "version": "1.0.0"
+  },
+  "breadcrumbs": [
+    {
+      "seq": 1,
+      "ts": "2026-12-28T21:14:55Z",
+      "type": "ui",
+      "action": "input.interacted",
+      "target_key": "auth.password_input",
+      "target_source": "data-ra-key",
+      "meta": {
+        "value": "s3cr3t-password",
+        "email": "alice@example.com"
+      }
+    }
+  ],
+  "environment": {
+    "runtime": "browser",
+    "route": "/login?token=secret123"
+  },
+  "metadata": {
+    "password": "leaked-password",
+    "amount": 199.99
+  },
+  "privacy": {
+    "mode": "key-only",
+    "scrubber_version": "1.0.0",
+    "redaction_count": 0
+  }
+}

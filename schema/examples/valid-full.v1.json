@@ -1,0 +1,128 @@
+{
+  "schema_version": "1.0",
+  "report_id": "01950f4c-2a6e-7c3d-9b1f-3a4b5c6d7e8f",
+  "created_at": "2026-12-28T21:30:45.125Z",
+  "category": "checkout.payment_failed",
+  "user_note": "El boton de confirmar no responde al reintentar",
+  "app": {
+    "name": "storefront-web",
+    "version": "2.4.1",
+    "environment": "production",
+    "build_id": "abc1234",
+    "platform": "web"
+  },
+  "subject": {
+    "user_token": "usr_9a3f1c0e4b21",
+    "tenant_token": "tnt_44b2c910a8e1",
+    "entity_token": "ent_7f12aa09c3d4",
+    "device_token": "dev_1c88b03e9f2a",
+    "salt_epoch": "2026-Q4"
+  },
+  "state_flags": {
+    "offline": false,
+    "profile": "desktop",
+    "low_ram": false,
+    "app_version": "2.4.1",
+    "retry_mode": "manual"
+  },
+  "breadcrumbs": [
+    {
+      "seq": 1,
+      "ts": "2026-12-28T21:30:40.000Z",
+      "type": "navigation",
+      "action": "route.change",
+      "target_key": "route.checkout",
+      "target_source": "route",
+      "route": "/orders/:orderId/pay"
+    },
+    {
+      "seq": 2,
+      "ts": "2026-12-28T21:30:42.500Z",
+      "type": "ui",
+      "action": "input.interacted",
+      "target_key": "checkout.card_holder_field",
+      "target_source": "data-ra-key"
+    },
+    {
+      "seq": 3,
+      "ts": "2026-12-28T21:30:44.010Z",
+      "type": "network",
+      "action": "http.request",
+      "target_key": "api.orders.pay",
+      "target_source": "api",
+      "route": "/api/orders/:id/pay",
+      "http_method": "POST",
+      "http_status": 502,
+      "duration_ms": 842,
+      "meta": {
+        "attempt_index": 2,
+        "region": "sa-east-1"
+      }
+    }
+  ],
+  "environment": {
+    "runtime": "browser",
+    "os_family": "Linux",
+    "browser_family": "Chromium 135",
+    "locale": "es-PE",
+    "timezone": "America/Lima",
+    "viewport": {
+      "width": 1440,
+      "height": 900
+    },
+    "online": true,
+    "route": "/orders/:orderId/pay"
+  },
+  "error": {
+    "name": "NetworkError",
+    "message": "Gateway rejected payment request with status 502",
+    "code": "ERR_BAD_GATEWAY",
+    "stack_frames": [
+      {
+        "fn": "submitPayment",
+        "file": "src/features/checkout/payment.ts",
+        "line": 124,
+        "column": 15,
+        "in_app": true
+      }
+    ]
+  },
+  "error_fingerprint": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "ticket_ref": {
+    "provider": "github",
+    "id": "Jeremy-Duarte/report-any#1",
+    "url": "https://github.com/Jeremy-Duarte/report-any/issues/1",
+    "status": "triaged",
+    "linked_at": "2026-12-28T21:31:00Z",
+    "meta": {
+      "queue": "payments"
+    }
+  },
+  "metadata": {
+    "workflowStep": "confirmation",
+    "retryCount": 2,
+    "featureContext": {
+      "experiment_group": "control",
+      "enabled": true
+    }
+  },
+  "attachments": [
+    {
+      "id": "att_001",
+      "kind": "diagnostic",
+      "mime_type": "application/json",
+      "size_bytes": 2048,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "storage_uri": "s3://report-any-sanitized/2026/att_001.json",
+      "redacted": true
+    }
+  ],
+  "privacy": {
+    "mode": "key-only-sanitized-note",
+    "scrubber_version": "1.0.0",
+    "redaction_count": 1,
+    "redacted_rules": ["email"],
+    "key_policy": "data-attr-only",
+    "pseudonymized": true
+  }
+}

@@ -1,0 +1,528 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://report-any.dev/schemas/report.v1.json",
+  "title": "report-any Report v1",
+  "description": "Contrato canónico en snake_case, estricto y privacy-by-default para reportes de error y flujos reproducibles generados por @report-any/core. Diseñado para modo Key-Only: nunca almacena input.value, innerText, contraseñas, tokens, query strings crudos, montos comerciales ni el salt local de seudonimización.",
+  "$comment": "AI_CONTRACT: Todo el contrato JSON usa snake_case canónico. Al generar, inspeccionar o transformar reportes v1, respetar additionalProperties: false, no reintroducir campos prohibidos (value, inner_text, query, amount, salt) y verificar privacy.mode antes de emitir user_note. Todo reporte con `error` exige `error_fingerprint`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "report_id",
+    "created_at",
+    "category",
+    "app",
+    "breadcrumbs",
+    "environment",
+    "privacy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "description": "Versión fija del contrato JSON Schema."
+    },
+    "report_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Identificador UUID v4 o v7 único del reporte, usado como idempotency_key en colas offline y transportes HTTP."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$",
+      "description": "Marca temporal UTC en formato ISO-8601 estricto (terminada en Z)."
+    },
+    "category": {
+      "$ref": "#/$defs/SemanticKey",
+      "description": "Clave semántica cerrada seleccionada por el usuario o integración (ej. 'checkout.payment_failed', 'ui.freeze')."
+    },
+    "user_note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "Nota breve opcional previamente sanitizada por ScrubberPlugin.",
+      "$comment": "PRIVACY_GUARD: Prohibida cuando privacy.mode === 'key-only'. Solo permitida bajo opt-in explícito 'key-only-sanitized-note' (Opción A cerrada)."
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "description": "Identificación no sensible de la aplicación que origina el reporte.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/SemanticKey",
+          "description": "Nombre lógico de la aplicación."
+        },
+        "version": {
+          "$ref": "#/$defs/SemverString",
+          "description": "Versión semántica de la aplicación."
+        },
+        "environment": {
+          "type": "string",
+          "enum": ["development", "staging", "production", "test"],
+          "description": "Entorno lógico de ejecución."
+        },
+        "build_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]{1,64}$",
+          "description": "Identificador corto de build o commit SHA."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["web", "electron", "tauri", "node", "bun", "mobile-webview"],
+          "description": "Plataforma anfitriona de ejecución."
+        }
+      }
+    },
+    "subject": {
+      "$ref": "#/$defs/PseudonymizedSubject",
+      "description": "Tokens determinísticos ofuscados con salt local para correlacionar reportes repetidos sin exponer identidades reales."
+    },
+    "state_flags": {
+      "$ref": "#/$defs/StateFlags",
+      "description": "Banderas seguras de contexto al momento del fallo (offline, profile, low_ram, app_version y flags boolean/enum/semver explícitamente en allowlist)."
+    },
+    "breadcrumbs": {
+      "type": "array",
+      "maxItems": 200,
+      "description": "Secuencia acotada de pasos semánticos previos al reporte (capacidad default del RingBuffer: 50).",
+      "items": {
+        "$ref": "#/$defs/Breadcrumb"
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime"],
+      "description": "Metadatos técnicos seguros del entorno de ejecución.",
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "enum": ["browser", "node", "electron", "tauri", "bun"],
+          "description": "Runtime donde ocurrió el evento."
+        },
+        "os_family": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._ -]{1,32}$",
+          "description": "Familia general del sistema operativo (sin nombre de host ni usuario)."
+        },
+        "browser_family": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._ -]{1,32}$",
+          "description": "Familia y versión mayor del navegador o WebView."
+        },
+        "locale": {
+          "type": "string",
+          "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$",
+          "description": "Locale BCP-47 (ej. 'es-PE', 'en-US')."
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+./-]{1,64}$",
+          "description": "Zona horaria IANA (ej. 'America/Lima')."
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "type": "integer", "minimum": 0, "maximum": 16384 },
+            "height": { "type": "integer", "minimum": 0, "maximum": 16384 }
+          }
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Conectividad reportada por el runtime al construir el reporte."
+        },
+        "route": {
+          "$ref": "#/$defs/ParameterizedRoute",
+          "description": "Ruta activa parametrizada, sin origin, query string ni fragmento."
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "message"],
+      "description": "Representación sanitizada del error capturado.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Clase o nombre del error (ej. 'TypeError', 'NetworkError')."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Mensaje previamente procesado por DefaultScrubberPlugin."
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+          "description": "Código estable de error de aplicación o runtime (opcional)."
+        },
+        "stack_frames": {
+          "type": "array",
+          "maxItems": 30,
+          "description": "Marcos de pila truncados y sanitizados (sin rutas /home/<user> ni C:\\Users\\<user>).",
+          "items": {
+            "$ref": "#/$defs/StackFrame"
+          }
+        }
+      }
+    },
+    "error_fingerprint": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32,64}$",
+      "description": "Hash SHA-256 canónico determinístico derivado de ruta parametrizada + target_key + error normalizado + frame superior, usado para agrupar y fusionar duplicados.",
+      "$comment": "DEDUP_KEY: Obligatorio siempre que exista el objeto `error`. Debe ser estable entre ejecuciones con IDs/números distintos en el mensaje."
+    },
+    "ticket_ref": {
+      "$ref": "#/$defs/TicketRef",
+      "description": "Vínculo opcional con el ticket externo o interno asociado al reporte o error_fingerprint."
+    },
+    "metadata": {
+      "$ref": "#/$defs/BusinessMetadata",
+      "description": "Metadata custom acotada del negocio; preserva las claves propias de negocio (transform_custom_keys: false por defecto) y está sujeta a ForbiddenKeyPattern y doble scrubbing."
+    },
+    "attachments": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Referencias verificadas a artefactos externos sanitizados. Nunca permite datos binarios ni base64 embebidos.",
+      "items": {
+        "$ref": "#/$defs/AttachmentRef"
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "scrubber_version", "redaction_count"],
+      "description": "Auditoría de privacidad embebida que demuestra cómo fue sanitizado el reporte.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["key-only", "key-only-sanitized-note"],
+          "description": "Modo de captura efectivo. El default obligatorio es 'key-only'."
+        },
+        "scrubber_version": {
+          "$ref": "#/$defs/SemverString",
+          "description": "Versión exacta del DefaultScrubberPlugin aplicado."
+        },
+        "redaction_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "Conteo acumulativo de redacciones efectuadas en pre-storage y pre-transport."
+        },
+        "redacted_rules": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Identificadores de las reglas que dispararon al menos una redacción (sin incluir nunca los valores redactados).",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,47}$"
+          }
+        },
+        "key_policy": {
+          "type": "string",
+          "enum": ["strict-allowlist", "data-attr-only"],
+          "description": "Política de resolución de target_key utilizada por DomKeyOnlyRecorder."
+        },
+        "pseudonymized": {
+          "type": "boolean",
+          "description": "Indica si el bloque `subject` contiene tokens derivados con salt local (el salt jamás se incluye)."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "privacy": {
+            "properties": {
+              "mode": { "const": "key-only" }
+            },
+            "required": ["mode"]
+          }
+        },
+        "required": ["privacy"]
+      },
+      "then": {
+        "not": {
+          "required": ["user_note"]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["error"]
+      },
+      "then": {
+        "required": ["error_fingerprint"]
+      }
+    }
+  ],
+  "$defs": {
+    "SemanticKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._:-]{0,127}$",
+      "description": "Clave semántica segura en minúsculas (sin espacios, sin signos de URL ni contenido de usuario)."
+    },
+    "SemverString": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+      "description": "Cadena en formato Semantic Versioning 2.0.0."
+    },
+    "ParameterizedRoute": {
+      "type": "string",
+      "pattern": "^/[a-zA-Z0-9._~/:*-]{0,255}$",
+      "description": "Ruta relativa parametrizada (ej. '/orders/:orderId/pay'). Prohíbe explícitamente ?, &, =, #, % y espacios."
+    },
+    "PseudonymToken": {
+      "type": "string",
+      "pattern": "^[a-z]{2,4}_[0-9a-f]{8,16}$",
+      "description": "Token determinístico ofuscado con salt local (ej. 'usr_9a3f1c0e4b21', 'ent_44b2c910a8e1')."
+    },
+    "PseudonymizedSubject": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Identificadores de correlación irreversibles sin el salt local.",
+      "$comment": "SALT_INVARIANT: Está estrictamente prohibido incluir el salt local o cualquier ID crudo (raw_user_id, raw_tenant_id, email) en este objeto.",
+      "properties": {
+        "user_token": { "$ref": "#/$defs/PseudonymToken" },
+        "tenant_token": { "$ref": "#/$defs/PseudonymToken" },
+        "entity_token": { "$ref": "#/$defs/PseudonymToken" },
+        "device_token": { "$ref": "#/$defs/PseudonymToken" },
+        "salt_epoch": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]{1,32}$",
+          "description": "Etiqueta pública no secreta de la época de rotación del salt (ej. '2026-Q4' o 'rot-03')."
+        }
+      }
+    },
+    "ForbiddenKeyPattern": {
+      "description": "Patrón ECMA-262 case-insensitive (compatible con Draft 2020-12 sin flag (?i)) de claves prohibidas que nunca pueden existir en metadata, state_flags ni meta de breadcrumbs o ticket_ref, incluyendo variantes snake_case, camelCase y kebab-case.",
+      "pattern": "^([vV][aA][lL][uU][eE]|[iI][nN][nN][eE][rR][_-]?[tT][eE][xX][tT]|[tT][eE][xX][tT][_-]?[cC][oO][nN][tT][eE][nN][tT]|[iI][nN][nN][eE][rR][_-]?[hH][tT][mM][lL]|[oO][uU][tT][eE][rR][_-]?[hH][tT][mM][lL]|[pP][lL][aA][cC][eE][hH][oO][lL][dD][eE][rR]|[pP][aA][sS][sS][wW][oO][rR][dD]|[pP][aA][sS][sS][wW][dD]|[pP][wW][dD]|[pP][iI][nN]|[cC][vV][vV]|[cC][vV][cC]|[tT][oO][kK][eE][nN]|[aA][cC][cC][eE][sS][sS][_-]?[tT][oO][kK][eE][nN]|[rR][eE][fF][rR][eE][sS][hH][_-]?[tT][oO][kK][eE][nN]|[iI][dD][_-]?[tT][oO][kK][eE][nN]|[sS][eE][cC][rR][eE][tT]|[cC][lL][iI][eE][nN][tT][_-]?[sS][eE][cC][rR][eE][tT]|[aA][pP][iI][_-]?[kK][eE][yY]|[sS][aA][lL][tT]|[lL][oO][cC][aA][lL][_-]?[sS][aA][lL][tT]|[rR][aA][wW][_-]?[uU][sS][eE][rR][_-]?[iI][dD]|[rR][aA][wW][_-]?[tT][eE][nN][aA][nN][tT][_-]?[iI][dD]|[rR][aA][wW][_-]?[eE][nN][tT][iI][tT][yY][_-]?[iI][dD]|[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[aA][uU][tT][hH]|[cC][oO][oO][kK][iI][eE]|[sS][eE][tT][_-]?[cC][oO][oO][kK][iI][eE]|[qQ][uU][eE][rR][yY]|[qQ][uU][eE][rR][yY][_-]?[sS][tT][rR][iI][nN][gG]|[sS][eE][aA][rR][cC][hH]|[rR][aA][wW][_-]?[uU][rR][lL]|[hH][rR][eE][fF]|[bB][oO][dD][yY]|[pP][aA][yY][lL][oO][aA][dD]|[rR][eE][qQ][uU][eE][sS][tT][_-]?[bB][oO][dD][yY]|[rR][eE][sS][pP][oO][nN][sS][eE][_-]?[bB][oO][dD][yY]|[hH][eE][aA][dD][eE][rR][sS]|[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][aA][xX]|[dD][iI][sS][cC][oO][uU][nN][tT]|[bB][aA][lL][aA][nN][cC][eE]|[sS][aA][lL][aA][rR][yY]|[eE][mM][aA][iI][lL]|[mM][aA][iI][lL]|[pP][hH][oO][nN][eE]|[mM][oO][bB][iI][lL][eE]|[tT][eE][lL]|[pP][aA][nN]|[cC][aA][rR][dD][_-]?[nN][uU][mM][bB][eE][rR]|[sS][sS][nN]|[dD][nN][iI]|[rR][uU][cC])$"
+    },
+    "SafeMetadataKey": {
+      "allOf": [
+        { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,63}$" },
+        { "not": { "$ref": "#/$defs/ForbiddenKeyPattern" } }
+      ]
+    },
+    "SafeStateFlagKey": {
+      "allOf": [
+        { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$" },
+        { "not": { "$ref": "#/$defs/ForbiddenKeyPattern" } }
+      ]
+    },
+    "StateFlags": {
+      "type": "object",
+      "maxProperties": 24,
+      "description": "Banderas seguras de contexto no sensible al momento del fallo.",
+      "$comment": "ALLOWLIST_ONLY: Solo se permiten booleanos, enums cortos o semver previamente registrados en StateFlagsRegistry. Nunca texto libre ni datos de usuario.",
+      "properties": {
+        "offline": {
+          "type": "boolean",
+          "description": "Indica si la aplicación operaba sin conexión."
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "tablet",
+            "mobile",
+            "kiosk",
+            "pos-terminal",
+            "headless",
+            "low-end",
+            "standard",
+            "high-end"
+          ],
+          "description": "Perfil operativo o de hardware declarado."
+        },
+        "low_ram": {
+          "type": "boolean",
+          "description": "Indica presión de memoria o dispositivo con RAM reducida."
+        },
+        "app_version": {
+          "$ref": "#/$defs/SemverString",
+          "description": "Versión semántica del cliente/módulo en el momento del fallo."
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/SafeStateFlagKey"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "boolean" },
+          { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,32}$" }
+        ]
+      }
+    },
+    "SafePrimitive": {
+      "oneOf": [
+        { "type": "string", "maxLength": 256 },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" }
+      ]
+    },
+    "FlatSafeMap": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "$ref": "#/$defs/SafeMetadataKey"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/SafePrimitive"
+      }
+    },
+    "BusinessMetadata": {
+      "type": "object",
+      "maxProperties": 32,
+      "description": "Metadata custom opcional de profundidad máxima 2.",
+      "propertyNames": {
+        "$ref": "#/$defs/SafeMetadataKey"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/SafePrimitive" },
+          { "$ref": "#/$defs/FlatSafeMap" }
+        ]
+      }
+    },
+    "Breadcrumb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "ts", "type", "action", "target_key"],
+      "description": "Paso semántico acotado apto para triage y auto-replay/export-test en modo Key-Only.",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Número secuencial monótono dentro de la sesión del RingBuffer."
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$",
+          "description": "Timestamp UTC ISO-8601 del evento."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["ui", "navigation", "network", "error", "lifecycle", "custom"],
+          "description": "Categoría del paso."
+        },
+        "action": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._-]{0,63}$",
+          "description": "Acción semántica (ej. 'click', 'input.interacted', 'submit', 'route.change', 'http.request', 'error.captured')."
+        },
+        "target_key": {
+          "$ref": "#/$defs/SemanticKey",
+          "description": "Clave semántica segura del elemento o recurso (nunca etiqueta visible ni valor)."
+        },
+        "target_source": {
+          "type": "string",
+          "enum": ["data-ra-key", "name", "id", "route", "api", "anonymous"],
+          "description": "Origen de resolución de target_key; habilita resolución determinística de locators en replay y export-test."
+        },
+        "route": {
+          "$ref": "#/$defs/ParameterizedRoute"
+        },
+        "http_method": {
+          "type": "string",
+          "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+        },
+        "http_status": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 599
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "meta": {
+          "$ref": "#/$defs/FlatSafeMap",
+          "description": "Metadatos planos opcionales sujetos a ForbiddenKeyPattern."
+        }
+      }
+    },
+    "StackFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file"],
+      "properties": {
+        "fn": { "type": "string", "maxLength": 128 },
+        "file": { "type": "string", "maxLength": 256 },
+        "line": { "type": "integer", "minimum": 0 },
+        "column": { "type": "integer", "minimum": 0 },
+        "in_app": { "type": "boolean" }
+      }
+    },
+    "TicketRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "id"],
+      "description": "Referencia nativa a un ticket en Control Room, GitHub Issues, Linear, Jira o proveedor custom.",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["control-room", "github", "linear", "jira", "custom"]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._#:/-]{1,64}$",
+          "description": "Identificador externo o interno del ticket (ej. 'CR-142', 'owner/repo#88', 'POS-319')."
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^?#\\s]{1,512}$",
+          "description": "URL HTTPS canónica del ticket sin query string ni fragmento."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "triaged", "in_progress", "resolved", "closed", "duplicate"]
+        },
+        "linked_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"
+        },
+        "meta": {
+          "type": "object",
+          "maxProperties": 8,
+          "propertyNames": { "$ref": "#/$defs/SafeMetadataKey" },
+          "additionalProperties": { "$ref": "#/$defs/SafePrimitive" }
+        }
+      }
+    },
+    "AttachmentRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "mime_type", "size_bytes", "sha256", "storage_uri", "redacted"],
+      "description": "Solo referencia a un adjunto ya almacenado y redactado fuera del payload JSON.",
+      "$comment": "NO_INLINE_BINARY: Prohibidos campos data, content, base64 o URLs con query strings firmadas.",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,64}$" },
+        "kind": { "type": "string", "enum": ["screenshot", "log", "trace", "diagnostic", "other"] },
+        "mime_type": { "type": "string", "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$" },
+        "size_bytes": { "type": "integer", "minimum": 1, "maximum": 104857600 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "storage_uri": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9+.-]*://[^?#\\s]{1,512}$",
+          "description": "URI de referencia sin query string, fragmento ni espacios."
+        },
+        "redacted": { "const": true }
+      }
+    }
+  }
+}
