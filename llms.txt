@@ -1,31 +1,48 @@
 # report-any
-> Zero-dependency, privacy-first (Key-Only) error & reproducible-flow reporter for Web, Electron, Tauri, Node 26 Active LTS, and Bun.
+> Zero-dependency, privacy-first (Key-Only) error & reproducible-flow reporter for Web, Electron, Tauri v2, Node 26 Active LTS, and Bun.
 
 ## Tooling & Conventions
 - Package manager: pnpm@10.33.0 workspaces (.npmrc ignore-scripts=true, strict-peer-dependencies=true, engine-strict=true)
-- Runtime baseline: Node >= 26.0.0 (.nvmrc pinned to 26.15.1 Active LTS)
-- Runtime dependencies: strictly 0 across all packages/*/package.json (verified by scripts/verify-zero-deps.mjs)
+- Runtime baseline: Node >= 26.0.0 (.nvmrc pinned to 26.15.1 Active LTS; native fetch, WebSocket, crypto.subtle, node:test, parseArgs)
+- Runtime dependencies: strictly 0 across all 3 packages (@report-any/core, @report-any/frame, @report-any/cli) verified by scripts/verify-zero-deps.mjs
 - Canonical JSON contract: 100% snake_case (configurable via serializeReport / normalizeReportKeys with transform_custom_keys: false by default)
 - Commits: follow COMMIT.md and .gitmessage (Spanish imperative header <= 72 chars, blank line, bulleted body, no Co-authored-by); hooks via scripts/setup-git-hooks.sh
 - Branches & PRs: task branch <tipo>/<issue>-<task>-<slug-corto> from main, atomic commits, plain-text PR body (no Markdown) with tests and Closes #<issue>, never merge without owner approval
-- Verification gate: pnpm run verify (typecheck, build, verify:zero-deps, verify:schema, test)
+- Verification gate: pnpm run verify (typecheck, build incl. scripts/bundle-cli-internal.mjs, verify:zero-deps, verify:schema, test across core/frame/cli)
 
 ## Non-Negotiable Privacy Rules
-- Default mode is `key-only`: never read input.value, defaultValue, checked, innerText, textContent, innerHTML, placeholder, title, ariaLabel, passwords, tokens, query params, or monetary amounts.
-- Default-deny key resolution: [data-ra-ignore] drops silently, [data-ra-key] resolves explicitly, strict-allowlist permits approved name/id only, anonymous-tag forbidden on editable elements.
-- Double scrubbing (DefaultScrubberPlugin v1.0.0) runs pre-storage and pre-transport and is fail-closed (ScrubberFailureError).
+- Default mode is `key-only`: never read input.value, defaultValue, valueAsNumber, valueAsDate, checked, selectedOptions, innerText, textContent, innerHTML, outerHTML, placeholder, title, ariaLabel, dataset, event.data, event.key, event.code, FormData, clipboardData, or window.getSelection().
+- Default-deny key resolution: [data-ra-ignore] drops silently, [data-ra-key] resolves explicitly (must be static SemanticKey), strict-allowlist permits approved name/id only, anonymous-tag forbidden on editable elements.
+- Double scrubbing (DefaultScrubberPlugin v1.0.0) always runs pre-storage and pre-transport and is fail-closed (ScrubberFailureError).
 - Pseudonymization derives usr_*, tnt_*, ent_*, dev_* tokens using a local 32-byte CSPRNG salt (default rotation 90 days or "session") that NEVER leaves the device or enters a report; guarded by local_salt_leak.
 - state_flags accepts only explicitly allowlisted booleans, enums, or semver strings.
-- user_note is forbidden in key-only mode and allowed only under explicit opt-in key-only-sanitized-note.
+- user_note is forbidden in key-only mode and allowed only under explicit opt-in key-only-sanitized-note (plus allow-sanitized-note on <report-any-frame>).
+- CLI HMAC secret is read exclusively from environment variable via --hmac-secret-env; plaintext --hmac-secret is rejected.
 
-## Core Contracts & Files (M1)
-- Schema: schema/report.v1.json (JSON Schema Draft 2020-12, 100% snake_case, annotated for humans & AI)
-- Examples: schema/examples/{valid-minimal,valid-full,invalid-pii-leak,invalid-unallowed-flag}.v1.json
-- Core package: packages/core/src/ (types, serialization, ring-buffer, validator, fingerprint, state-flags, ticket-ref, crypto/hmac, privacy/*, storage/memory-storage)
-- Governance & Rules: AGENTS.md, COMMIT.md, .gitmessage, scripts/setup-git-hooks.sh, scripts/validate-commit-msg.mjs
-- CI: .github/workflows/ci.yml (verify under Node 26.15.1 + commit-lint on PRs)
+## Packages (v1 Complete)
+- packages/core (@report-any/core): headless engine, RingBuffer, OfflineQueue, 4 Key-Only recorders, DefaultScrubberPlugin, Pseudonymizer, StateFlagsRegistry, computeErrorFingerprint, validator, HMAC-SHA256, Memory/LocalStorage/IndexedDB adapters, HttpWebhook/OfflineStorage/Console transports
+- packages/frame (@report-any/frame): headless FrameController + <report-any-frame> Shadow DOM Web Component (17 --ra-* CSS tokens, 9 ::part(), 4 slots, es/en i18n, Ctrl/Cmd+Shift+B shortcut, Key-Only UX)
+- packages/cli (@report-any/cli): standalone bundled CLI (internal-core + embedded assets, 0 transitive deps) and strictly read-only stdio MCP server
 
-## Planned Milestones
-- M2: Reporter, Key-Only recorders, OfflineQueue, LocalStorage/IndexedDB adapters, HttpWebhook/OfflineStorage/Console transports
-- M3: @report-any/frame (<report-any-frame> Shadow DOM Web Component, Key-Only UX)
-- M4: @report-any/cli (init, inspect, send, audit, export-test, replay, read-only stdio mcp) and full dual docs
+## CLI & Read-Only MCP
+- `report-any init [--dir <path>] [--dry-run] [--yes]`
+- `report-any inspect <file> [--format human|json] [--strict]` (exit 0/1/2)
+- `report-any send <file> --endpoint <url> [--hmac-secret-env <VAR>] [--key-id <id>] [--naming-convention snake_case|camelCase] [--timeout-ms <ms>] [--dry-run]`
+- `report-any audit [--reports <path>] [--ui <path>] [--allowlist <file>] [--min-coverage <pct>] [--format human|json|sarif] [--fail-on-warning]` (exit 0/1/2/3)
+- `report-any export-test <report-file> --framework playwright|cypress [--base-url <url>] [--out <file>] [--fixtures <json>] [--route-params <k=v,...>] [--mode regression|repro] [--strict-locators]`
+- `report-any replay <report-file> --base-url <url> [--driver dry-run|cdp|playwright] [--fixtures <json>] [--route-params <k=v,...>] [--cdp-url <url>] [--headed] [--slow-mo <ms>] [--timeout-ms <ms>] [--expect-error]`
+- `report-any mcp [--reports-dir <path>] [--project-dir <path>]`
+- MCP (stdio NDJSON JSON-RPC 2.0): strictly read-only, 0 disk writes, 0 outbound network, realpath confinement, in-memory re-scrubbing
+  - 9 tools: detect_project_stack, list_reports, inspect_report, build_repro_steps, build_replay_plan, export_test_snippet, audit_privacy_and_coverage, validate_report_payload, generate_integration_snippet
+  - 6 resources: report-any://schema/report.v1.json, report-any://docs/privacy-model, report-any://docs/integration-guide, report-any://docs/llms.txt, report-any://docs/ai-playbooks, report-any://reports/{filename}
+
+## Docs & Contracts
+- README: README.md
+- Schema: schema/report.v1.json (JSON Schema Draft 2020-12, 100% snake_case)
+- Architecture: docs/architecture.md
+- Privacy Model: docs/privacy-model.md
+- Frame Theming: docs/frame-theming.md
+- Stack Guides: docs/guides/{svelte,react,vue,angular,vanilla-html,electron-tauri,custom-transport-sidecar,replay-and-ci-audit}.md
+- AI Rules & Playbooks: AGENTS.md, docs/ai/mcp-setup.md, docs/ai/playbook-integration.md, docs/ai/playbook-triage-and-repro.md
+- Governance: COMMIT.md, .gitmessage, scripts/setup-git-hooks.sh, scripts/validate-commit-msg.mjs
+- Examples: examples/{vanilla-html,node-headless,custom-transport-sidecar}/
