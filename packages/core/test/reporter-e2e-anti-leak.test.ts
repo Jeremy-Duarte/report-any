@@ -1,0 +1,460 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { describe, it } from "node:test";
+import { signWebhookPayload, timingSafeEqualHex, utf8Encode } from "../src/crypto/hmac.js";
+import { ScrubberFailureError } from "../src/privacy/invariants.js";
+import { MemorySaltAdapter, type StorageLike } from "../src/privacy/salt-storage.js";
+import { DomKeyOnlyRecorder } from "../src/recorders/dom-key-only.js";
+import { ErrorRecorder } from "../src/recorders/error.js";
+import { NavigationRecorder } from "../src/recorders/navigation.js";
+import { NetworkMetaRecorder } from "../src/recorders/network-meta.js";
+import { createReporter } from "../src/reporter.js";
+import {
+  DEFAULT_LOCAL_STORAGE_QUEUE_KEY,
+  LocalStorageAdapter,
+} from "../src/storage/local-storage.js";
+import { HttpWebhookTransport } from "../src/transports/http-webhook.js";
+import { OfflineStorageTransport } from "../src/transports/offline-storage.js";
+import type {
+  DomEventLike,
+  DomEventTargetLike,
+  ErrorEventLike,
+  ErrorTargetLike,
+  FetchHostLike,
+  KeyResolverElement,
+  NavigationTargetLike,
+  ScrubberPlugin,
+} from "../src/types.js";
+
+const SAMPLE_JWT =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+const VALID_PAN = "4532 0151 1283 0366";
+const SAMPLE_BEARER = "Bearer sk_live_super_secret_token_987654";
+const RAW_USER_ID = "raw-usr-alice-99182";
+const RAW_TENANT_ID = "raw-tnt-acme-77211";
+const RAW_ENTITY_ID = "raw-ent-store-55400";
+const RAW_DEVICE_ID = "raw-dev-pos-33199";
+const WEBHOOK_SECRET = utf8Encode("e2e-hmac-secret-very-strong-012345");
+
+function createMemoryStorageLike(): StorageLike & { dump(): string } {
+  const map = new Map<string, string>();
+  return {
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    dump() {
+      return JSON.stringify(Object.fromEntries(map.entries()));
+    },
+  };
+}
+
+function hexToBase64Variants(hex: string): { b64: string; b64url: string } {
+  const bytes = Buffer.from(hex, "hex");
+  const b64 = bytes.toString("base64");
+  const b64url = b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return { b64, b64url };
+}
+
+describe("Reporter E2E anti-leak pipeline", () => {
+  it("blocks all PII, credentials, PAN, query params, amounts, raw IDs, salt forms, and unallowed flags across storage and HTTP", async () => {
+    const saltStorage = new MemorySaltAdapter();
+    const backingStorage = createMemoryStorageLike();
+    const queueAdapter = new LocalStorageAdapter({ storage: backingStorage });
+    let online = false;
+
+    const capturedHttp: Array<{ headers: string; body: string; sigValid: boolean }> = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", async () => {
+        const rawBody = Buffer.concat(chunks);
+        const reportId = String(req.headers["x-report-any-id"] ?? "");
+        const timestamp = Number(req.headers["x-report-any-timestamp"] ?? "0");
+        const signature = String(req.headers["x-report-any-signature"] ?? "");
+        const expected = await signWebhookPayload(
+          WEBHOOK_SECRET,
+          timestamp,
+          reportId,
+          new Uint8Array(rawBody),
+        );
+        const sigValid = timingSafeEqualHex(
+          signature.startsWith("v1=") ? signature.slice(3) : "",
+          expected.slice(3),
+        );
+        capturedHttp.push({
+          headers: JSON.stringify(req.headers),
+          body: rawBody.toString("utf8"),
+          sigValid,
+        });
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ticket_ref: {
+              provider: "control-room",
+              id: "CR-909",
+              url: "https://control-room.example.invalid/tickets/CR-909",
+              status: "open",
+            },
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.on("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr !== "string");
+      const endpoint = `http://127.0.0.1:${addr.port}/ingest`;
+
+      const domListeners = new Map<string, Array<(e: DomEventLike) => void>>();
+      const domTarget: DomEventTargetLike = {
+        addEventListener(type, listener) {
+          const list = domListeners.get(type) ?? [];
+          list.push(listener);
+          domListeners.set(type, list);
+        },
+        removeEventListener() {},
+      };
+
+      const errListeners = new Map<string, Array<(e: ErrorEventLike) => void>>();
+      const errTarget: ErrorTargetLike = {
+        addEventListener(type, listener) {
+          const list = errListeners.get(type) ?? [];
+          list.push(listener);
+          errListeners.set(type, list);
+        },
+        removeEventListener() {},
+      };
+
+      const navListeners = new Map<string, Array<(e: unknown) => void>>();
+      const navHistory = {
+        pushState() {},
+        replaceState() {},
+      };
+      const navTarget: NavigationTargetLike = {
+        addEventListener(type, listener) {
+          const list = navListeners.get(type) ?? [];
+          list.push(listener);
+          navListeners.set(type, list);
+        },
+        removeEventListener() {},
+        location: {
+          pathname: "/orders/8811/pay",
+          href: "https://user:pass@pos.example.com/orders/8811/pay?api_key=query_secret_xyz",
+        },
+        history: navHistory,
+      };
+
+      const fetchHost: FetchHostLike = {
+        fetch: async () => ({ status: 500 }) as Response,
+      };
+
+      const offlineTransport = new OfflineStorageTransport({
+        inner: new HttpWebhookTransport({
+          endpoint,
+          hmac: { secret: WEBHOOK_SECRET, key_id: "e2e-k1" },
+          serialization: { naming_convention: "snake_case", transform_custom_keys: false },
+        }),
+        storage: queueAdapter,
+        is_online: () => online,
+      });
+
+      const events: string[] = [];
+      const reporter = createReporter({
+        app: { name: "e2e-app", version: "1.2.3", platform: "node" },
+        privacy: {
+          mode: "key-only-sanitized-note",
+          pseudonymization: {
+            enabled: true,
+            salt_storage: saltStorage,
+            rotation_interval_days: 90,
+          },
+          route_patterns: ["/orders/:orderId/pay"],
+        },
+        state_flags: {
+          allowed_flags: {
+            sync_mode: { type: "enum", values: ["offline-first", "online"] },
+          },
+          auto_detect: false,
+        },
+        recorders: [
+          new DomKeyOnlyRecorder({ target: domTarget }),
+          new NavigationRecorder({ target: navTarget, record_initial: true }),
+          new ErrorRecorder({ target: errTarget }),
+          new NetworkMetaRecorder({ host: fetchHost }),
+        ],
+        transport: offlineTransport,
+      });
+
+      const unsubBuilt = reporter.on("report:built", () => events.push("built"));
+      reporter.on("report:queued", () => events.push("queued"));
+      reporter.on("report:sent", () => events.push("sent"));
+      reporter.on("queue:flushed", () => events.push("flushed"));
+
+      reporter.start();
+
+      // Valid allowlisted flags succeed; unknown / forbidden flags are rejected.
+      assert.equal(reporter.setStateFlag("profile", "pos-terminal"), true);
+      assert.equal(reporter.setStateFlag("sync_mode", "offline-first"), true);
+      assert.equal(reporter.setStateFlag("free_text_flag", "secret-note"), false);
+      assert.equal(reporter.setStateFlag("password", "hunter2"), false);
+
+      const subject = await reporter.setPseudonymousIds({
+        user_id: RAW_USER_ID,
+        tenant_id: RAW_TENANT_ID,
+        entity_id: RAW_ENTITY_ID,
+        device_id: RAW_DEVICE_ID,
+      });
+      assert.match(subject.user_token ?? "", /^usr_[0-9a-f]{12}$/);
+      assert.match(subject.tenant_token ?? "", /^tnt_[0-9a-f]{12}$/);
+      assert.match(subject.entity_token ?? "", /^ent_[0-9a-f]{12}$/);
+      assert.match(subject.device_token ?? "", /^dev_[0-9a-f]{12}$/);
+
+      const saltRecord = await saltStorage.load();
+      assert.ok(saltRecord);
+      const saltHex = saltRecord.salt_hex;
+      const saltUpper = saltHex.toUpperCase();
+      const { b64: saltB64, b64url: saltB64Url } = hexToBase64Variants(saltHex);
+
+      // Fire DOM input with trapped forbidden getter
+      const trappedInput: KeyResolverElement = new Proxy(
+        {
+          tagName: "INPUT",
+          getAttribute: (name: string) =>
+            name === "data-ra-key" ? "checkout.card_input" : null,
+          closest: (selector: string) => (selector === "[data-ra-key]" ? trappedInput : null),
+        },
+        {
+          get(target, prop, receiver) {
+            if (prop === "value" || prop === "innerText" || prop === "textContent") {
+              throw new Error(`PRIVACY_VIOLATION: accessed ${String(prop)}`);
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      ) as KeyResolverElement;
+      for (const listener of domListeners.get("input") ?? []) {
+        listener({ target: trappedInput });
+      }
+
+      // Fire fetch with sensitive query param
+      await fetchHost.fetch("https://api.example.com/orders/8811?pin=9988&secret=fetch_secret");
+
+      // Fire error event with OS path, email, JWT, Bearer, PAN, password, amount, and salt variants
+      const errWithLeaks = new Error(
+        `fail alice@example.com pin=4321 password=myPassword123 ${SAMPLE_JWT} ${SAMPLE_BEARER} card ${VALID_PAN} total $499.95 ?token=qtok999 ${saltHex} ${saltUpper} ${saltB64} ${saltB64Url}`,
+      );
+      errWithLeaks.stack =
+        "Error: boom\n    at payOrder (/home/alice/secret-repo/src/pay.ts:44:12)\n    at run (/Users/bob/app.ts:9:2)\n    at win (C:\\Users\\carol\\pos\\index.ts:3:1)";
+      for (const listener of errListeners.get("error") ?? []) {
+        listener({ error: errWithLeaks });
+      }
+
+      // Offline submit queues into LocalStorageAdapter
+      const queuedResult = await reporter.submitReport({
+        category: "checkout.payment_failed",
+        user_note: `Fallo con salt ${saltB64Url} y correo bob@example.com y monto S/ 120.50`,
+        metadata: {
+          password: "must_be_dropped_pw",
+          amount: "999.99",
+          raw_user_id: RAW_USER_ID,
+          local_salt: saltHex,
+          leaked_hex: saltHex,
+          leaked_upper: saltUpper,
+          leaked_b64: saltB64,
+          leaked_b64url: saltB64Url,
+          workflow_stage: "confirm",
+        },
+      });
+      assert.equal(queuedResult.ok, false);
+      assert.equal(queuedResult.queued, true);
+      assert.ok(backingStorage.getItem(DEFAULT_LOCAL_STORAGE_QUEUE_KEY) !== null);
+
+      const storageDump = backingStorage.dump();
+
+      // Now go online, flush queue, and also perform a direct online submission to get ticket_ref.
+      online = true;
+      const flushResult = await reporter.flushQueue();
+      assert.equal(flushResult.sent, 1);
+      assert.equal(flushResult.remaining, 0);
+
+      unsubBuilt();
+      const sentResult = await reporter.submitReport({
+        category: "checkout.payment_failed",
+        metadata: {
+          workflow_stage: "retry",
+        },
+      });
+      assert.equal(sentResult.ok, true);
+      assert.equal(sentResult.report.ticket_ref?.provider, "control-room");
+      assert.equal(sentResult.report.ticket_ref?.id, "CR-909");
+
+      reporter.stop();
+
+      // Verify events emitted (built only once before unsubBuilt)
+      assert.deepEqual(events, ["built", "queued", "flushed", "sent"]);
+
+      assert.equal(capturedHttp.length, 2);
+      for (const req of capturedHttp) {
+        assert.equal(req.sigValid, true);
+      }
+
+      const combinedAllSurfaces = [
+        storageDump,
+        ...capturedHttp.map((r) => r.body),
+        ...capturedHttp.map((r) => r.headers),
+      ].join("\n");
+
+      const forbiddenSubstrings = [
+        "alice@example.com",
+        "bob@example.com",
+        "myPassword123",
+        "must_be_dropped_pw",
+        "hunter2",
+        "pin=4321",
+        "pin=9988",
+        "fetch_secret",
+        "query_secret_xyz",
+        "qtok999",
+        SAMPLE_JWT,
+        "sk_live_super_secret_token_987654",
+        VALID_PAN,
+        "4532015112830366",
+        "499.95",
+        "120.50",
+        "999.99",
+        "/home/alice",
+        "/Users/bob",
+        "C:\\Users\\carol",
+        "C:\\\\Users\\\\carol",
+        RAW_USER_ID,
+        RAW_TENANT_ID,
+        RAW_ENTITY_ID,
+        RAW_DEVICE_ID,
+        saltHex,
+        saltUpper,
+        saltB64,
+        saltB64Url,
+        "free_text_flag",
+        "secret-note",
+      ];
+
+      for (const secret of forbiddenSubstrings) {
+        assert.equal(
+          combinedAllSurfaces.includes(secret),
+          false,
+          `SECURITY LEAK DETECTED: found forbidden substring "${secret}"`,
+        );
+      }
+
+      // Note: user_note had RAW_USER_ID only as free text; pseudonymized token must appear, not raw ID in subject/metadata.
+      const parsedSent = JSON.parse(capturedHttp[0]!.body) as Record<string, unknown>;
+      assert.equal(
+        typeof parsedSent.error_fingerprint === "string" &&
+          /^[a-f0-9]{64}$/.test(parsedSent.error_fingerprint),
+        true,
+      );
+      assert.deepEqual(parsedSent.state_flags, {
+        profile: "pos-terminal",
+        sync_mode: "offline-first",
+      });
+      assert.deepEqual(parsedSent.subject, subject);
+      assert.equal(
+        JSON.stringify(parsedSent.metadata).includes(RAW_USER_ID),
+        false,
+      );
+      const privacy = parsedSent.privacy as { redaction_count: number; redacted_rules?: string[] };
+      assert.ok(privacy.redaction_count > 0);
+      for (const expectedRule of [
+        "jwt",
+        "bearer",
+        "pan",
+        "email",
+        "secret_kv",
+        "query_param",
+        "currency_amount",
+        "local_salt_leak",
+      ]) {
+        assert.equal(
+          privacy.redacted_rules?.includes(expectedRule) ?? false,
+          true,
+          `expected privacy.redacted_rules to include "${expectedRule}"`,
+        );
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("forbids user_note in key-only mode, rotates pseudonym salt, clears breadcrumbs, and fails closed on scrubber error", async () => {
+    const saltStorage = new MemorySaltAdapter();
+    const reporter = createReporter({
+      app: { name: "policy-app", version: "1.0.0", platform: "node" },
+      privacy: {
+        mode: "key-only",
+        pseudonymization: { enabled: true, salt_storage: saltStorage },
+      },
+      transport: {
+        name: "noop",
+        async send() {
+          return { ok: true, status_code: 200, retryable: false };
+        },
+      },
+    });
+
+    await assert.rejects(
+      () => reporter.buildReport({ category: "ui.test", user_note: "not allowed" }),
+      /forbidden/,
+    );
+
+    const firstIds = await reporter.setPseudonymousIds({ user_id: RAW_USER_ID });
+    const rotated = await reporter.rotatePseudonymSalt();
+    assert.notEqual(rotated.epoch, firstIds.salt_epoch);
+
+    const afterRotate = await reporter.setPseudonymousIds({ user_id: RAW_USER_ID });
+    assert.notEqual(afterRotate.user_token, firstIds.user_token);
+
+    reporter.recordBreadcrumb({
+      type: "ui",
+      action: "click",
+      target_key: "checkout.btn",
+      target_source: "data-ra-key",
+    });
+    assert.equal(reporter.getSnapshot().length, 1);
+    reporter.clearBreadcrumbs();
+    assert.equal(reporter.getSnapshot().length, 0);
+
+    const badScrubber: ScrubberPlugin = {
+      name: "explode",
+      version: "1.0.0",
+      scrub() {
+        throw new Error("fatal");
+      },
+    };
+    const failingReporter = createReporter({
+      app: { name: "fail-app", version: "1.0.0", platform: "node" },
+      scrubbers: [badScrubber],
+      transport: {
+        name: "noop",
+        async send() {
+          throw new Error("transport must not be called");
+        },
+      },
+    });
+
+    await assert.rejects(
+      () => failingReporter.submitReport({ category: "ui.test" }),
+      (err: unknown) => err instanceof ScrubberFailureError && err.scrubber_name === "explode",
+    );
+  });
+});

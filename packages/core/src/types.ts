@@ -1,3 +1,5 @@
+import type { StorageLike } from "./privacy/salt-storage.js";
+
 export type SemanticKey = string; // ^[a-z][a-z0-9._:-]{0,127}$
 export type ParameterizedRoute = string; // ^/[a-zA-Z0-9._~/:*-]{0,255}$
 export type TargetSource = "data-ra-key" | "name" | "id" | "route" | "api" | "anonymous";
@@ -307,4 +309,267 @@ export interface PrivacyConfig {
     salt_storage?: SaltStorageAdapter;
     rotation_interval_days?: number | "session";
   };
+}
+
+// ---------- Contratos M2: Reporter, Cola Offline, Storage, Transports y Recorders ----------
+
+export interface FlushResult {
+  sent: number;
+  failed: number;
+  remaining: number;
+}
+
+export interface FlushableTransportAdapter extends TransportAdapter {
+  flush(options?: { now_ms?: number; signal?: AbortSignal }): Promise<FlushResult>;
+}
+
+export type ReporterEventName =
+  | "report:built"
+  | "report:sent"
+  | "report:queued"
+  | "report:failed"
+  | "queue:flushed";
+
+export interface ReporterEventPayloads {
+  "report:built": { report: ReportV1 };
+  "report:sent": { report: ReportV1; result: TransportResult };
+  "report:queued": { report: ReportV1; result: TransportResult };
+  "report:failed": { report: ReportV1; result: TransportResult };
+  "queue:flushed": FlushResult;
+}
+
+export type ReporterEventHandler<K extends ReporterEventName> = (
+  payload: ReporterEventPayloads[K],
+) => void;
+
+export interface ReporterConfig {
+  app: ReportAppInfo;
+  environment?: Partial<ReportEnvironment>;
+  buffer_capacity?: number;
+  serialization?: SerializationOptions;
+  privacy?: PrivacyConfig;
+  state_flags?: {
+    allowed_flags?: Record<string, StateFlagRule>;
+    auto_detect?: boolean;
+    initial?: StateFlags;
+  };
+  recorders?: readonly RecorderPlugin[];
+  scrubbers?: readonly ScrubberPlugin[];
+  storage?: StorageAdapter;
+  transport: TransportAdapter;
+  now?: () => number;
+  generate_id?: () => string;
+}
+
+export interface BuildReportInput {
+  category: SemanticKey;
+  user_note?: string;
+  error?: unknown;
+  metadata?: BusinessMetadata;
+  attachments?: AttachmentRef[];
+  ticket_ref?: TicketRef;
+  route?: string;
+}
+
+export interface CapturedErrorResult {
+  error: SanitizedError;
+  error_fingerprint: string;
+}
+
+export interface ReportSubmissionResult extends TransportResult {
+  report: ReportV1;
+}
+
+export interface LocalStorageAdapterOptions {
+  storage?: StorageLike;
+  key?: string;
+}
+
+export interface IDBRequestLike<T = unknown> {
+  result: T;
+  error: unknown;
+  onsuccess: ((event: unknown) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+}
+
+export interface IDBObjectStoreLike {
+  put(value: unknown): IDBRequestLike<unknown>;
+  delete(key: string): IDBRequestLike<unknown>;
+  clear(): IDBRequestLike<unknown>;
+  getAll(): IDBRequestLike<unknown[]>;
+}
+
+export interface IDBTransactionLike {
+  objectStore(name: string): IDBObjectStoreLike;
+  oncomplete: ((event: unknown) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onabort: ((event: unknown) => void) | null;
+  error: unknown;
+}
+
+export interface IDBDatabaseLike {
+  readonly objectStoreNames: { contains(name: string): boolean };
+  createObjectStore(name: string, options?: { keyPath?: string }): IDBObjectStoreLike;
+  transaction(storeNames: string, mode: "readonly" | "readwrite"): IDBTransactionLike;
+  close(): void;
+}
+
+export interface IDBOpenDBRequestLike extends IDBRequestLike<IDBDatabaseLike> {
+  onupgradeneeded: ((event: unknown) => void) | null;
+}
+
+export interface IDBFactoryLike {
+  open(name: string, version?: number): IDBOpenDBRequestLike;
+}
+
+export interface IndexedDbStorageAdapterOptions {
+  indexedDB?: IDBFactory | IDBFactoryLike;
+  dbName?: string;
+  storeName?: string;
+  version?: number;
+}
+
+export interface OfflineQueueConfig {
+  storage: StorageAdapter;
+  max_items?: number;
+  max_total_bytes?: number;
+  max_report_bytes?: number;
+  base_backoff_ms?: number;
+  max_backoff_ms?: number;
+  max_attempts?: number;
+  jitter_ratio?: number;
+  scrubbers?: readonly ScrubberPlugin[];
+  now?: () => number;
+  random?: () => number;
+}
+
+export interface OfflineQueueEnqueueOptions {
+  attempts?: number;
+  next_attempt_at?: number;
+  last_error_code?: string;
+}
+
+export interface OfflineQueueEnqueueResult {
+  accepted: boolean;
+  duplicate?: boolean;
+  evicted_count: number;
+  reason?: "oversize" | "duplicate";
+  item?: StoredQueueItem;
+}
+
+export interface OfflineQueueRetryResult {
+  dropped: boolean;
+  item?: StoredQueueItem;
+}
+
+export interface WebhookHmacConfig {
+  secret: string | Uint8Array;
+  key_id?: string;
+}
+
+export interface HttpWebhookTransportConfig {
+  endpoint: string;
+  hmac?: WebhookHmacConfig;
+  serialization?: SerializationOptions;
+  timeout_ms?: number;
+  headers?: Readonly<Record<string, string>>;
+  fetch?: typeof globalThis.fetch;
+  now?: () => number;
+}
+
+export interface OfflineStorageTransportConfig {
+  inner: TransportAdapter;
+  queue?: import("./offline-queue.js").OfflineQueue;
+  storage?: StorageAdapter;
+  queue_options?: Omit<OfflineQueueConfig, "storage" | "scrubbers">;
+  scrubbers?: readonly ScrubberPlugin[];
+  is_online?: () => boolean;
+  serialization?: SerializationOptions;
+}
+
+export interface ConsoleLoggerLike {
+  info?(...args: unknown[]): void;
+  log(...args: unknown[]): void;
+}
+
+export interface ConsoleTransportConfig {
+  serialization?: SerializationOptions;
+  logger?: ConsoleLoggerLike;
+  prefix?: string;
+  pretty?: boolean;
+}
+
+export interface DomEventLike {
+  readonly target: unknown;
+}
+
+export interface DomEventTargetLike {
+  addEventListener(
+    type: string,
+    listener: (event: DomEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: (event: DomEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void;
+}
+
+export interface DomKeyOnlyRecorderOptions {
+  target?: DomEventTargetLike | EventTarget;
+  events?: readonly ("click" | "input" | "change" | "submit")[];
+  capture?: boolean;
+}
+
+export interface HistoryLike {
+  pushState(data: unknown, unused: string, url?: string | URL | null): void;
+  replaceState(data: unknown, unused: string, url?: string | URL | null): void;
+}
+
+export interface LocationLike {
+  readonly pathname: string;
+  readonly href?: string;
+}
+
+export interface NavigationTargetLike {
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  removeEventListener(type: string, listener: (event: unknown) => void): void;
+  location?: LocationLike;
+  history?: HistoryLike;
+}
+
+export interface NavigationRecorderOptions {
+  target?: NavigationTargetLike;
+  record_initial?: boolean;
+}
+
+export interface ErrorEventLike {
+  readonly error?: unknown;
+  readonly message?: unknown;
+  readonly filename?: unknown;
+  readonly lineno?: unknown;
+  readonly colno?: unknown;
+  readonly reason?: unknown;
+}
+
+export interface ErrorTargetLike {
+  addEventListener(type: string, listener: (event: ErrorEventLike) => void): void;
+  removeEventListener(type: string, listener: (event: ErrorEventLike) => void): void;
+}
+
+export interface ErrorRecorderOptions {
+  target?: ErrorTargetLike | EventTarget;
+  capture_error?: boolean;
+  capture_unhandled_rejection?: boolean;
+}
+
+export interface FetchHostLike {
+  fetch: typeof globalThis.fetch;
+}
+
+export interface NetworkMetaRecorderOptions {
+  host?: FetchHostLike;
+  now?: () => number;
+  ignore_urls?: readonly (string | RegExp)[];
 }
