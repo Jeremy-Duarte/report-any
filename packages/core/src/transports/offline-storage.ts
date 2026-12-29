@@ -6,6 +6,7 @@ import {
 import { runScrubbersFailClosed } from "../privacy/invariants.js";
 import { MemoryStorageAdapter } from "../storage/memory-storage.js";
 import type {
+  FlushOptions,
   FlushResult,
   FlushableTransportAdapter,
   OfflineStorageTransportConfig,
@@ -104,7 +105,7 @@ export class OfflineStorageTransport implements FlushableTransportAdapter {
     };
   }
 
-  async flush(options: { now_ms?: number; signal?: AbortSignal } = {}): Promise<FlushResult> {
+  async flush(options: FlushOptions = {}): Promise<FlushResult> {
     if (!this.isOnline()) {
       return {
         sent: 0,

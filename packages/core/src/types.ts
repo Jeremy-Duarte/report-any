@@ -321,8 +321,13 @@ export interface FlushResult {
   remaining: number;
 }
 
+export interface FlushOptions {
+  now_ms?: number;
+  signal?: AbortSignal;
+}
+
 export interface FlushableTransportAdapter extends TransportAdapter {
-  flush(options?: { now_ms?: number; signal?: AbortSignal }): Promise<FlushResult>;
+  flush(options?: FlushOptions): Promise<FlushResult>;
 }
 
 export type ReporterEventName =

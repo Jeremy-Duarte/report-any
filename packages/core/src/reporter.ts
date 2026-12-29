@@ -27,6 +27,7 @@ import type {
   BusinessMetadata,
   CapturedErrorResult,
   FlatSafeMap,
+  FlushOptions,
   FlushResult,
   FlushableTransportAdapter,
   KeyPolicy,
@@ -895,9 +896,11 @@ export class Reporter {
     };
   }
 
-  async flushQueue(): Promise<FlushResult> {
+  async flushQueue(options?: FlushOptions): Promise<FlushResult> {
     const result: FlushResult = isFlushableTransport(this.transport)
-      ? await this.transport.flush()
+      ? options !== undefined
+        ? await this.transport.flush(options)
+        : await this.transport.flush()
       : { sent: 0, failed: 0, remaining: 0 };
     this.emit("queue:flushed", result);
     return result;
