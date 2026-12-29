@@ -17,6 +17,12 @@ importers:
 
   packages/core: {}
 
+  packages/frame:
+    devDependencies:
+      '@report-any/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@types/node@26.6.12':
