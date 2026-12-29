@@ -1,4 +1,5 @@
 import {
+  PSEUDONYM_TOKEN_RE,
   isForbiddenKey,
   isMonetaryForbiddenKey,
   isSaltForbiddenKey,
@@ -14,6 +15,8 @@ const PAN_CANDIDATE_RE = /(?<![A-Za-z0-9])(?:\d[ -]?){12,18}\d(?![A-Za-z0-9])/g;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const SECRET_KV_RE =
   /\b(password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|cvv|cvc|pin|authorization)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;]+)/gi;
+const SUBJECT_ID_KV_RE =
+  /\b(user[_-]?id|tenant[_-]?id|entity[_-]?id|device[_-]?id|customer[_-]?id|account[_-]?id)(\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;'"&)}\]]+)/gi;
 const QUERY_PARAM_RE = /\?[A-Za-z0-9_.-]+=[^?\s#]+/g;
 const PHONE_CANDIDATE_RE = /(?<![A-Za-z0-9_.:-])(\+?\(?\d[\d\s().-]{5,18}\d)(?![A-Za-z0-9_.:-])/g;
 const CURRENCY_RE =
@@ -25,6 +28,54 @@ const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SEMVER_ONLY_RE = /^\d+\.\d+\.\d+$/;
 const UUID_ONLY_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PSEUDONYM_VALUE_RE = /^(?:usr|tnt|ent|dev)_[0-9a-f]{8,16}$/i;
+const CANONICAL_SUBJECT_KEYS = new Set([
+  "user_token",
+  "tenant_token",
+  "entity_token",
+  "device_token",
+  "salt_epoch",
+  "userToken",
+  "tenantToken",
+  "entityToken",
+  "deviceToken",
+  "saltEpoch",
+]);
+const CANONICAL_SUBJECT_TOKEN_KEYS = new Set([
+  "user_token",
+  "tenant_token",
+  "entity_token",
+  "device_token",
+  "userToken",
+  "tenantToken",
+  "entityToken",
+  "deviceToken",
+]);
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeRawSubjectIds(rawIds: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawIds) {
+    const trimmed = raw.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.startsWith("[REDACTED:") ||
+      PSEUDONYM_TOKEN_RE.test(trimmed) ||
+      seen.has(trimmed)
+    ) {
+      continue;
+    }
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  out.sort((a, b) => b.length - a.length);
+  return out;
+}
 
 export function isValidLuhn(rawDigits: string): boolean {
   const digits = rawDigits.replace(/\D/g, "");
@@ -70,17 +121,30 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
   private readonly strictPanWithoutLuhn: boolean;
   private readonly maxDepth: number;
   private readonly localSecretsProvider: (() => readonly string[]) | undefined;
+  private readonly rawSubjectIdsProvider: (() => readonly string[]) | undefined;
 
   constructor(options: DefaultScrubberOptions = {}) {
     this.strictPanWithoutLuhn = options.strict_pan_without_luhn ?? false;
     this.maxDepth = options.max_depth ?? DEFAULT_MAX_DEPTH;
     this.localSecretsProvider = options.local_secrets;
+    this.rawSubjectIdsProvider = options.raw_subject_ids;
   }
 
   scrub<T>(input: T): ScrubResult<T> {
     const state: ScrubState = { redactionCount: 0, rules: new Set<string>() };
     const secrets = this.localSecretsProvider ? this.localSecretsProvider() : [];
-    const value = this.scrubValue(input, state, new WeakSet<object>(), 0, secrets) as T;
+    const rawSubjectIds = this.rawSubjectIdsProvider
+      ? normalizeRawSubjectIds(this.rawSubjectIdsProvider())
+      : [];
+    const value = this.scrubValue(
+      input,
+      state,
+      new WeakSet<object>(),
+      0,
+      secrets,
+      rawSubjectIds,
+      undefined,
+    ) as T;
 
     return {
       value,
@@ -93,6 +157,7 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
     raw: string,
     state: ScrubState,
     localSecrets: readonly string[],
+    rawSubjectIds: readonly string[],
   ): string {
     let out = raw;
 
@@ -102,6 +167,26 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
         const occurrences = out.split(secret).length - 1;
         out = out.split(secret).join("[REDACTED:salt]");
         recordRule(state, "local_salt_leak", occurrences);
+      }
+    }
+
+    // 11. subject_id (raw in-memory IDs registered via setPseudonymousIds / initial_ids)
+    for (const rawId of rawSubjectIds) {
+      if (rawId.length >= 4) {
+        if (out.includes(rawId)) {
+          const occurrences = out.split(rawId).length - 1;
+          out = out.split(rawId).join("[REDACTED:subject_id]");
+          recordRule(state, "subject_id", occurrences);
+        }
+      } else {
+        const shortIdRe = new RegExp(
+          `(?<![A-Za-z0-9_-])${escapeRegExp(rawId)}(?![A-Za-z0-9_-])`,
+          "g",
+        );
+        out = out.replace(shortIdRe, () => {
+          recordRule(state, "subject_id");
+          return "[REDACTED:subject_id]";
+        });
       }
     }
 
@@ -147,6 +232,16 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
       }
       recordRule(state, "secret_kv");
       return `${key}${sep}[REDACTED:secret]`;
+    });
+
+    // 12. subject_id_kv (defensive rule for unregistered user/tenant/entity/device/customer/account IDs)
+    out = out.replace(SUBJECT_ID_KV_RE, (fullMatch, key: string, sep: string, val: string) => {
+      const unquoted = val.replace(/^["']|["']$/g, "");
+      if (unquoted.startsWith("[REDACTED:") || PSEUDONYM_VALUE_RE.test(unquoted)) {
+        return fullMatch;
+      }
+      recordRule(state, "subject_id_kv");
+      return `${key}${sep}[REDACTED:subject_id]`;
     });
 
     // 6. query_param
@@ -198,9 +293,11 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
     seen: WeakSet<object>,
     depth: number,
     localSecrets: readonly string[],
+    rawSubjectIds: readonly string[],
+    parentKey: string | undefined,
   ): unknown {
     if (typeof value === "string") {
-      return this.scrubString(value, state, localSecrets);
+      return this.scrubString(value, state, localSecrets, rawSubjectIds);
     }
 
     if (value === null || typeof value !== "object") {
@@ -221,13 +318,18 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
     try {
       if (Array.isArray(value)) {
         return value.map((item) =>
-          this.scrubValue(item, state, seen, depth + 1, localSecrets),
+          this.scrubValue(item, state, seen, depth + 1, localSecrets, rawSubjectIds, parentKey),
         );
       }
 
       const out: Record<string, unknown> = {};
       for (const [key, val] of Object.entries(value)) {
-        if (isForbiddenKey(key)) {
+        const allowCanonicalSubjectKey =
+          (parentKey === "subject" && CANONICAL_SUBJECT_KEYS.has(key)) ||
+          (CANONICAL_SUBJECT_TOKEN_KEYS.has(key) &&
+            typeof val === "string" &&
+            PSEUDONYM_TOKEN_RE.test(val));
+        if (!allowCanonicalSubjectKey && isForbiddenKey(key)) {
           if (isSaltForbiddenKey(key)) {
             recordRule(state, "local_salt_leak");
           } else if (isMonetaryForbiddenKey(key)) {
@@ -237,7 +339,15 @@ export class DefaultScrubberPlugin implements ScrubberPlugin {
           }
           continue;
         }
-        out[key] = this.scrubValue(val, state, seen, depth + 1, localSecrets);
+        out[key] = this.scrubValue(
+          val,
+          state,
+          seen,
+          depth + 1,
+          localSecrets,
+          rawSubjectIds,
+          key,
+        );
       }
       return out;
     } finally {

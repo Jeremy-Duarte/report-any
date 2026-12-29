@@ -51,6 +51,7 @@ export const FORBIDDEN_NORMALIZED_KEYS: ReadonlySet<string> = new Set([
   "rawuserid",
   "rawtenantid",
   "rawentityid",
+  "rawdeviceid",
   "authorization",
   "auth",
   "cookie",
@@ -78,11 +79,92 @@ export const FORBIDDEN_NORMALIZED_KEYS: ReadonlySet<string> = new Set([
   "phone",
   "mobile",
   "tel",
+  "jwt",
+  "bearer",
+  "credit",
+  "card",
   "pan",
   "cardnumber",
+  "iban",
   "ssn",
   "dni",
   "ruc",
+  "nit",
+  "passport",
+  "address",
+  "fullname",
+  "firstname",
+  "lastname",
+  "username",
+  "userid",
+]);
+
+export const FORBIDDEN_KEY_SEGMENTS: ReadonlySet<string> = new Set([
+  "balance",
+  "amount",
+  "price",
+  "total",
+  "subtotal",
+  "tax",
+  "discount",
+  "salary",
+  "email",
+  "mail",
+  "phone",
+  "mobile",
+  "tel",
+  "password",
+  "passwd",
+  "pwd",
+  "pin",
+  "secret",
+  "token",
+  "jwt",
+  "bearer",
+  "cookie",
+  "authorization",
+  "credit",
+  "card",
+  "pan",
+  "cvv",
+  "cvc",
+  "iban",
+  "ssn",
+  "dni",
+  "ruc",
+  "nit",
+  "passport",
+  "address",
+  "fullname",
+  "firstname",
+  "lastname",
+  "username",
+  "userid",
+  "salt",
+]);
+
+export const FORBIDDEN_ADJACENT_PAIRS: ReadonlySet<string> = new Set([
+  "userid",
+  "username",
+  "fullname",
+  "firstname",
+  "lastname",
+  "apikey",
+  "cardnumber",
+  "innertext",
+  "textcontent",
+  "innerhtml",
+  "outerhtml",
+  "localsalt",
+  "setcookie",
+  "querystring",
+  "rawurl",
+  "requestbody",
+  "responsebody",
+  "clientsecret",
+  "accesstoken",
+  "refreshtoken",
+  "idtoken",
 ]);
 
 export const MONETARY_NORMALIZED_KEYS: ReadonlySet<string> = new Set([
@@ -98,23 +180,62 @@ export const MONETARY_NORMALIZED_KEYS: ReadonlySet<string> = new Set([
 
 export const SALT_NORMALIZED_KEYS: ReadonlySet<string> = new Set(["salt", "localsalt"]);
 
-export const FORBIDDEN_KEY_RE =
-  /^([vV][aA][lL][uU][eE]|[iI][nN][nN][eE][rR][_-]?[tT][eE][xX][tT]|[tT][eE][xX][tT][_-]?[cC][oO][nN][tT][eE][nN][tT]|[iI][nN][nN][eE][rR][_-]?[hH][tT][mM][lL]|[oO][uU][tT][eE][rR][_-]?[hH][tT][mM][lL]|[pP][lL][aA][cC][eE][hH][oO][lL][dD][eE][rR]|[pP][aA][sS][sS][wW][oO][rR][dD]|[pP][aA][sS][sS][wW][dD]|[pP][wW][dD]|[pP][iI][nN]|[cC][vV][vV]|[cC][vV][cC]|[tT][oO][kK][eE][nN]|[aA][cC][cC][eE][sS][sS][_-]?[tT][oO][kK][eE][nN]|[rR][eE][fF][rR][eE][sS][hH][_-]?[tT][oO][kK][eE][nN]|[iI][dD][_-]?[tT][oO][kK][eE][nN]|[sS][eE][cC][rR][eE][tT]|[cC][lL][iI][eE][nN][tT][_-]?[sS][eE][cC][rR][eE][tT]|[aA][pP][iI][_-]?[kK][eE][yY]|[sS][aA][lL][tT]|[lL][oO][cC][aA][lL][_-]?[sS][aA][lL][tT]|[rR][aA][wW][_-]?[uU][sS][eE][rR][_-]?[iI][dD]|[rR][aA][wW][_-]?[tT][eE][nN][aA][nN][tT][_-]?[iI][dD]|[rR][aA][wW][_-]?[eE][nN][tT][iI][tT][yY][_-]?[iI][dD]|[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[aA][uU][tT][hH]|[cC][oO][oO][kK][iI][eE]|[sS][eE][tT][_-]?[cC][oO][oO][kK][iI][eE]|[qQ][uU][eE][rR][yY]|[qQ][uU][eE][rR][yY][_-]?[sS][tT][rR][iI][nN][gG]|[sS][eE][aA][rR][cC][hH]|[rR][aA][wW][_-]?[uU][rR][lL]|[hH][rR][eE][fF]|[bB][oO][dD][yY]|[pP][aA][yY][lL][oO][aA][dD]|[rR][eE][qQ][uU][eE][sS][tT][_-]?[bB][oO][dD][yY]|[rR][eE][sS][pP][oO][nN][sS][eE][_-]?[bB][oO][dD][yY]|[hH][eE][aA][dD][eE][rR][sS]|[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][aA][xX]|[dD][iI][sS][cC][oO][uU][nN][tT]|[bB][aA][lL][aA][nN][cC][eE]|[sS][aA][lL][aA][rR][yY]|[eE][mM][aA][iI][lL]|[mM][aA][iI][lL]|[pP][hH][oO][nN][eE]|[mM][oO][bB][iI][lL][eE]|[tT][eE][lL]|[pP][aA][nN]|[cC][aA][rR][dD][_-]?[nN][uU][mM][bB][eE][rR]|[sS][sS][nN]|[dD][nN][iI]|[rR][uU][cC])$/;
+export const FORBIDDEN_KEY_RE = new RegExp("^([vV][aA][lL][uU][eE]|[iI][nN][nN][eE][rR][_-]?[tT][eE][xX][tT]|[tT][eE][xX][tT][_-]?[cC][oO][nN][tT][eE][nN][tT]|[iI][nN][nN][eE][rR][_-]?[hH][tT][mM][lL]|[oO][uU][tT][eE][rR][_-]?[hH][tT][mM][lL]|[pP][lL][aA][cC][eE][hH][oO][lL][dD][eE][rR]|[pP][aA][sS][sS][wW][oO][rR][dD]|[pP][aA][sS][sS][wW][dD]|[pP][wW][dD]|[pP][iI][nN]|[cC][vV][vV]|[cC][vV][cC]|[tT][oO][kK][eE][nN]|[aA][cC][cC][eE][sS][sS][_-]?[tT][oO][kK][eE][nN]|[rR][eE][fF][rR][eE][sS][hH][_-]?[tT][oO][kK][eE][nN]|[iI][dD][_-]?[tT][oO][kK][eE][nN]|[sS][eE][cC][rR][eE][tT]|[cC][lL][iI][eE][nN][tT][_-]?[sS][eE][cC][rR][eE][tT]|[aA][pP][iI][_-]?[kK][eE][yY]|[sS][aA][lL][tT]|[lL][oO][cC][aA][lL][_-]?[sS][aA][lL][tT]|[rR][aA][wW][_-]?[uU][sS][eE][rR][_-]?[iI][dD]|[rR][aA][wW][_-]?[tT][eE][nN][aA][nN][tT][_-]?[iI][dD]|[rR][aA][wW][_-]?[eE][nN][tT][iI][tT][yY][_-]?[iI][dD]|[rR][aA][wW][_-]?[dD][eE][vV][iI][cC][eE][_-]?[iI][dD]|[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[aA][uU][tT][hH]|[cC][oO][oO][kK][iI][eE]|[sS][eE][tT][_-]?[cC][oO][oO][kK][iI][eE]|[qQ][uU][eE][rR][yY]|[qQ][uU][eE][rR][yY][_-]?[sS][tT][rR][iI][nN][gG]|[sS][eE][aA][rR][cC][hH]|[rR][aA][wW][_-]?[uU][rR][lL]|[hH][rR][eE][fF]|[bB][oO][dD][yY]|[pP][aA][yY][lL][oO][aA][dD]|[rR][eE][qQ][uU][eE][sS][tT][_-]?[bB][oO][dD][yY]|[rR][eE][sS][pP][oO][nN][sS][eE][_-]?[bB][oO][dD][yY]|[hH][eE][aA][dD][eE][rR][sS]|[aA][mM][oO][uU][nN][tT]|[pP][rR][iI][cC][eE]|[tT][oO][tT][aA][lL]|[sS][uU][bB][tT][oO][tT][aA][lL]|[tT][aA][xX]|[dD][iI][sS][cC][oO][uU][nN][tT]|[bB][aA][lL][aA][nN][cC][eE]|[sS][aA][lL][aA][rR][yY]|[eE][mM][aA][iI][lL]|[mM][aA][iI][lL]|[pP][hH][oO][nN][eE]|[mM][oO][bB][iI][lL][eE]|[tT][eE][lL]|[jJ][wW][tT]|[bB][eE][aA][rR][eE][rR]|[cC][rR][eE][dD][iI][tT]|[cC][aA][rR][dD]|[pP][aA][nN]|[cC][aA][rR][dD][_-]?[nN][uU][mM][bB][eE][rR]|[iI][bB][aA][nN]|[sS][sS][nN]|[dD][nN][iI]|[rR][uU][cC]|[nN][iI][tT]|[pP][aA][sS][sS][pP][oO][rR][tT]|[aA][dD][dD][rR][eE][sS][sS]|[fF][uU][lL][lL][_-]?[nN][aA][mM][eE]|[fF][iI][rR][sS][tT][_-]?[nN][aA][mM][eE]|[lL][aA][sS][tT][_-]?[nN][aA][mM][eE]|[uU][sS][eE][rR][_-]?[nN][aA][mM][eE]|[uU][sS][eE][rR][_-]?[iI][dD])$|(?:^|[_./\\s-])(?:balance|amount|price|total|subtotal|tax|discount|salary|email|mail|phone|mobile|tel|password|passwd|pwd|pin|secret|token|jwt|bearer|cookie|authorization|credit|card|pan|cvv|cvc|iban|ssn|dni|ruc|nit|passport|address|fullname|firstname|lastname|username|userid|salt|Balance|Amount|Price|Total|Subtotal|Tax|Discount|Salary|Email|Mail|Phone|Mobile|Tel|Password|Passwd|Pwd|Pin|Secret|Token|Jwt|Bearer|Cookie|Authorization|Credit|Card|Pan|Cvv|Cvc|Iban|Ssn|Dni|Ruc|Nit|Passport|Address|Fullname|Firstname|Lastname|Username|Userid|Salt|BALANCE|AMOUNT|PRICE|TOTAL|SUBTOTAL|TAX|DISCOUNT|SALARY|EMAIL|MAIL|PHONE|MOBILE|TEL|PASSWORD|PASSWD|PWD|PIN|SECRET|TOKEN|JWT|BEARER|COOKIE|AUTHORIZATION|CREDIT|CARD|PAN|CVV|CVC|IBAN|SSN|DNI|RUC|NIT|PASSPORT|ADDRESS|FULLNAME|FIRSTNAME|LASTNAME|USERNAME|USERID|SALT)(?:$|[_./\\s-])|^(?:balance|amount|price|total|subtotal|tax|discount|salary|email|mail|phone|mobile|tel|password|passwd|pwd|pin|secret|token|jwt|bearer|cookie|authorization|credit|card|pan|cvv|cvc|iban|ssn|dni|ruc|nit|passport|address|fullname|firstname|lastname|username|userid|salt)(?:[A-Z])|^(?:BALANCE|AMOUNT|PRICE|TOTAL|SUBTOTAL|TAX|DISCOUNT|SALARY|EMAIL|MAIL|PHONE|MOBILE|TEL|PASSWORD|PASSWD|PWD|PIN|SECRET|TOKEN|JWT|BEARER|COOKIE|AUTHORIZATION|CREDIT|CARD|PAN|CVV|CVC|IBAN|SSN|DNI|RUC|NIT|PASSPORT|ADDRESS|FULLNAME|FIRSTNAME|LASTNAME|USERNAME|USERID|SALT)(?:[_./\\s-]|$|[A-Z][a-z])|(?:[a-z0-9])(?:Balance|Amount|Price|Total|Subtotal|Tax|Discount|Salary|Email|Mail|Phone|Mobile|Tel|Password|Passwd|Pwd|Pin|Secret|Token|Jwt|Bearer|Cookie|Authorization|Credit|Card|Pan|Cvv|Cvc|Iban|Ssn|Dni|Ruc|Nit|Passport|Address|Fullname|Firstname|Lastname|Username|Userid|Salt)(?:$|[_./\\s-]|[A-Z])|(?:[a-z0-9])(?:BALANCE|AMOUNT|PRICE|TOTAL|SUBTOTAL|TAX|DISCOUNT|SALARY|EMAIL|MAIL|PHONE|MOBILE|TEL|PASSWORD|PASSWD|PWD|PIN|SECRET|TOKEN|JWT|BEARER|COOKIE|AUTHORIZATION|CREDIT|CARD|PAN|CVV|CVC|IBAN|SSN|DNI|RUC|NIT|PASSPORT|ADDRESS|FULLNAME|FIRSTNAME|LASTNAME|USERNAME|USERID|SALT)(?:$|[_./\\s-]|[A-Z][a-z])|(?:^|[_./\\s-]|[a-z0-9])(?:[uU][sS][eE][rR][_./\\s-]?[iI][dD]|[uU][sS][eE][rR][_./\\s-]?[nN][aA][mM][eE]|[fF][uU][lL][lL][_./\\s-]?[nN][aA][mM][eE]|[fF][iI][rR][sS][tT][_./\\s-]?[nN][aA][mM][eE]|[lL][aA][sS][tT][_./\\s-]?[nN][aA][mM][eE]|[aA][pP][iI][_./\\s-]?[kK][eE][yY]|[cC][aA][rR][dD][_./\\s-]?[nN][uU][mM][bB][eE][rR]|[iI][nN][nN][eE][rR][_./\\s-]?[tT][eE][xX][tT]|[tT][eE][xX][tT][_./\\s-]?[cC][oO][nN][tT][eE][nN][tT]|[iI][nN][nN][eE][rR][_./\\s-]?[hH][tT][mM][lL]|[oO][uU][tT][eE][rR][_./\\s-]?[hH][tT][mM][lL]|[lL][oO][cC][aA][lL][_./\\s-]?[sS][aA][lL][tT]|[sS][eE][tT][_./\\s-]?[cC][oO][oO][kK][iI][eE]|[qQ][uU][eE][rR][yY][_./\\s-]?[sS][tT][rR][iI][nN][gG]|[rR][aA][wW][_./\\s-]?[uU][rR][lL]|[rR][eE][qQ][uU][eE][sS][tT][_./\\s-]?[bB][oO][dD][yY]|[rR][eE][sS][pP][oO][nN][sS][eE][_./\\s-]?[bB][oO][dD][yY]|[cC][lL][iI][eE][nN][tT][_./\\s-]?[sS][eE][cC][rR][eE][tT]|[aA][cC][cC][eE][sS][sS][_./\\s-]?[tT][oO][kK][eE][nN]|[rR][eE][fF][rR][eE][sS][hH][_./\\s-]?[tT][oO][kK][eE][nN]|[iI][dD][_./\\s-]?[tT][oO][kK][eE][nN])(?:$|[_./\\s-]|[A-Z])", "u");
+
+export function splitKeySegments(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[_.\-/\s]+/)
+    .filter(Boolean);
+}
 
 export function normalizeKeyForForbiddenCheck(key: string): string {
-  return key.replace(/[_-]/g, "").toLowerCase();
+  return key.replace(/[_.\-/\s]+/g, "").toLowerCase();
 }
 
 export function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_NORMALIZED_KEYS.has(normalizeKeyForForbiddenCheck(key));
+  if (FORBIDDEN_NORMALIZED_KEYS.has(normalizeKeyForForbiddenCheck(key))) {
+    return true;
+  }
+  const segments = splitKeySegments(key);
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i] ?? "";
+    if (FORBIDDEN_KEY_SEGMENTS.has(seg)) {
+      return true;
+    }
+    if (i + 1 < segments.length) {
+      const pair = `${seg}${segments[i + 1] ?? ""}`;
+      if (FORBIDDEN_ADJACENT_PAIRS.has(pair)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function isMonetaryForbiddenKey(key: string): boolean {
-  return MONETARY_NORMALIZED_KEYS.has(normalizeKeyForForbiddenCheck(key));
+  if (MONETARY_NORMALIZED_KEYS.has(normalizeKeyForForbiddenCheck(key))) {
+    return true;
+  }
+  return splitKeySegments(key).some((seg) => MONETARY_NORMALIZED_KEYS.has(seg));
 }
 
 export function isSaltForbiddenKey(key: string): boolean {
-  return SALT_NORMALIZED_KEYS.has(normalizeKeyForForbiddenCheck(key));
+  if (SALT_NORMALIZED_KEYS.has(normalizeKeyForForbiddenCheck(key))) {
+    return true;
+  }
+  const segments = splitKeySegments(key);
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i] === "salt") {
+      return true;
+    }
+    if (i + 1 < segments.length && `${segments[i] ?? ""}${segments[i + 1] ?? ""}` === "localsalt") {
+      return true;
+    }
+  }
+  return false;
 }
 
 export class ScrubberFailureError extends Error {

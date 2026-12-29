@@ -168,4 +168,58 @@ describe("DefaultScrubberPlugin (10 rules + fail-closed)", () => {
       ScrubberFailureError,
     );
   });
+
+  it("redacts raw_subject_ids, defensive subject_id_kv, and composite forbidden keys while keeping pseudonym tokens (F-06/F-07)", () => {
+    const scrubber = new DefaultScrubberPlugin({
+      raw_subject_ids: () => ["raw-backend-user-42", "tenant-acme-9", "u7"],
+    });
+
+    const payload = {
+      subject: {
+        user_token: "usr_9a3f1c0e4b21",
+        tenant_token: "tnt_44b2c910a8e1",
+        salt_epoch: "2026-Q4",
+      },
+      message:
+        "userId=raw-backend-user-42 tenant=tenant-acme-9 short=u7 keep=u70 user_id=alice-999 customer_id=cust-77 account_id:acc-88 safe_token=usr_9a3f1c0e4b21",
+      metadata: {
+        safe_mode: "pos",
+        customer_balance: 100,
+        payment_amount: 50,
+        auth_token: "tok-123",
+        card_number: "4532015112830366",
+        user_email: "bob@example.com",
+        customerUserId: "raw-id",
+        user_token: "raw-secret-not-a-pseudonym",
+      },
+      standalone_ref: "usr_9a3f1c0e4b21",
+      standalone_token: "usr_9a3f1c0e4b21",
+    };
+
+    const result = scrubber.scrub(payload);
+    const out = result.value as Record<string, unknown>;
+
+    // Valid subject tokens preserved
+    assert.deepEqual(out.subject, payload.subject);
+    assert.equal(out.standalone_ref, "usr_9a3f1c0e4b21");
+    assert.equal("standalone_token" in out, false);
+
+    // Raw IDs and KV IDs redacted; short ID respects token boundary (u70 preserved)
+    const msg = String(out.message);
+    assert.equal(msg.includes("raw-backend-user-42"), false);
+    assert.equal(msg.includes("tenant-acme-9"), false);
+    assert.equal(msg.includes("short=[REDACTED:subject_id]"), true);
+    assert.equal(msg.includes("keep=u70"), true);
+    assert.equal(msg.includes("alice-999"), false);
+    assert.equal(msg.includes("cust-77"), false);
+    assert.equal(msg.includes("acc-88"), false);
+    assert.equal(msg.includes("safe_token=usr_9a3f1c0e4b21"), true);
+    assert.equal(result.redacted_rules.includes("subject_id"), true);
+    assert.equal(result.redacted_rules.includes("subject_id_kv"), true);
+
+    // Composite forbidden keys dropped
+    assert.deepEqual(out.metadata, { safe_mode: "pos" });
+    assert.equal(result.redacted_rules.includes("currency_amount"), true);
+    assert.equal(result.redacted_rules.includes("secret_kv"), true);
+  });
 });

@@ -355,6 +355,8 @@ export class Reporter {
   private seq = 0;
   private currentRoute: ParameterizedRoute | undefined;
   private subject: PseudonymizedSubject | undefined;
+  private readonly rawSubjectIds = new Set<string>();
+  private pendingInitialIds: PseudonymousIdsInput | undefined;
   private lastCapturedError:
     | {
         error: SanitizedError;
@@ -422,7 +424,15 @@ export class Reporter {
         ? { strict_pan_without_luhn: privacy.strict_pan_without_luhn }
         : {}),
       local_secrets: () => (this.pseudonymizer ? this.pseudonymizer.getLeakDetectionSecrets() : []),
+      raw_subject_ids: () => Array.from(this.rawSubjectIds),
     });
+
+    if (pseudoCfg?.initial_ids) {
+      this.rememberRawSubjectIds(pseudoCfg.initial_ids);
+      if (this.pseudonymizer) {
+        this.pendingInitialIds = { ...pseudoCfg.initial_ids };
+      }
+    }
 
     const customScrubbers = (config.scrubbers ?? []).filter(
       (s) => s !== this.defaultScrubber,
@@ -615,10 +625,32 @@ export class Reporter {
     return accepted;
   }
 
+  private rememberRawSubjectIds(ids: PseudonymousIdsInput): void {
+    const candidates = [ids.user_id, ids.tenant_id, ids.entity_id, ids.device_id];
+    for (const raw of candidates) {
+      if (typeof raw !== "string") {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      if (!this.rawSubjectIds.has(trimmed) && this.rawSubjectIds.size >= 64) {
+        const oldest = this.rawSubjectIds.values().next().value;
+        if (oldest !== undefined) {
+          this.rawSubjectIds.delete(oldest);
+        }
+      }
+      this.rawSubjectIds.add(trimmed);
+    }
+  }
+
   async setPseudonymousIds(ids: PseudonymousIdsInput): Promise<PseudonymizedSubject> {
+    this.rememberRawSubjectIds(ids);
     if (!this.pseudonymizer) {
       throw new Error("Pseudonymization is not enabled in Reporter privacy config");
     }
+    this.pendingInitialIds = undefined;
     const derived = await this.pseudonymizer.pseudonymizeSubject(ids);
     this.subject = derived;
     return { ...derived };
@@ -697,7 +729,13 @@ export class Reporter {
 
     // Ensure persisted salt is loaded so local_salt_leak guards it even before setPseudonymousIds().
     if (this.pseudonymizer) {
-      await this.pseudonymizer.getCurrentEpoch();
+      if (this.pendingInitialIds) {
+        const initialIds = this.pendingInitialIds;
+        this.pendingInitialIds = undefined;
+        this.subject = await this.pseudonymizer.pseudonymizeSubject(initialIds);
+      } else {
+        await this.pseudonymizer.getCurrentEpoch();
+      }
     }
 
     const entries = this.buffer.toArray();
@@ -872,6 +910,20 @@ export class Reporter {
   clearBreadcrumbs(): void {
     this.buffer.clear();
     this.lastCapturedError = undefined;
+  }
+
+  clear(): void {
+    this.buffer.clear();
+    this.lastCapturedError = undefined;
+    this.rawSubjectIds.clear();
+    this.pendingInitialIds = undefined;
+    this.subject = undefined;
+  }
+
+  destroy(): void {
+    this.stop();
+    this.clear();
+    this.listeners.clear();
   }
 
   on<K extends ReporterEventName>(event: K, handler: ReporterEventHandler<K>): () => void {
