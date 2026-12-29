@@ -40,6 +40,7 @@ import type {
   ReporterEventName,
   ReporterEventPayloads,
   SanitizedError,
+  ScrubResult,
   ScrubberPlugin,
   SemanticKey,
   SerializationOptions,
@@ -680,7 +681,33 @@ export class Reporter {
     return Object.keys(snapshot).length > 0 ? snapshot : undefined;
   }
 
+  getPrivacyMode(): PrivacyMode {
+    return this.privacyMode;
+  }
+
+  getSerializationOptions(): SerializationOptions {
+    return { ...this.serialization };
+  }
+
+  scrubNotePreview(text: string): ScrubResult<string> {
+    const clamped = text.slice(0, 500);
+    const result = runScrubbersFailClosed(clamped, this.scrubbers);
+    return {
+      value: result.value.slice(0, 500),
+      redaction_count: result.redaction_count,
+      redacted_rules: result.redacted_rules,
+    };
+  }
+
+  async previewReport(input: BuildReportInput): Promise<ReportV1> {
+    return this.buildReportInternal(input, false);
+  }
+
   async buildReport(input: BuildReportInput): Promise<ReportV1> {
+    return this.buildReportInternal(input, true);
+  }
+
+  private async buildReportInternal(input: BuildReportInput, emitEvent: boolean): Promise<ReportV1> {
     if (!SEMANTIC_KEY_RE.test(input.category)) {
       throw new Error(`Invalid report category: "${input.category}"`);
     }
@@ -788,7 +815,9 @@ export class Reporter {
     }
 
     assertValidReport(report);
-    this.emit("report:built", { report: structuredClone(report) });
+    if (emitEvent) {
+      this.emit("report:built", { report: structuredClone(report) });
+    }
     return report;
   }
 

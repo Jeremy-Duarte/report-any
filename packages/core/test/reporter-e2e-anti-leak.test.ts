@@ -457,4 +457,49 @@ describe("Reporter E2E anti-leak pipeline", () => {
       (err: unknown) => err instanceof ScrubberFailureError && err.scrubber_name === "explode",
     );
   });
+
+  it("exposes read-only privacy mode, serialization options, live note preview scrubbing, and silent previewReport", async () => {
+    const builtEvents: string[] = [];
+    const reporter = createReporter({
+      app: { name: "preview-app", version: "1.0.0", platform: "node" },
+      serialization: { naming_convention: "camelCase", transform_custom_keys: true },
+      privacy: { mode: "key-only-sanitized-note" },
+      transport: {
+        name: "noop",
+        async send() {
+          return { ok: true, status_code: 200, retryable: false };
+        },
+      },
+    });
+    reporter.on("report:built", (payload) => {
+      builtEvents.push(payload.report.report_id);
+    });
+
+    assert.equal(reporter.getPrivacyMode(), "key-only-sanitized-note");
+    const ser = reporter.getSerializationOptions();
+    assert.deepEqual(ser, { naming_convention: "camelCase", transform_custom_keys: true });
+    ser.naming_convention = "snake_case";
+    assert.equal(reporter.getSerializationOptions().naming_convention, "camelCase");
+
+    const scrubbed = reporter.scrubNotePreview(
+      `Correo alice@example.com total $99.50 ${"x".repeat(600)}`,
+    );
+    assert.equal(scrubbed.value.length, 500);
+    assert.equal(scrubbed.value.includes("alice@example.com"), false);
+    assert.equal(scrubbed.value.includes("$99.50"), false);
+    assert.ok(scrubbed.redaction_count >= 2);
+    assert.ok(scrubbed.redacted_rules.includes("email"));
+    assert.ok(scrubbed.redacted_rules.includes("currency_amount"));
+
+    const preview = await reporter.previewReport({
+      category: "ui.preview_check",
+      user_note: "Contacto bob@example.com",
+    });
+    assert.equal(preview.user_note?.includes("bob@example.com"), false);
+    assert.equal(builtEvents.length, 0);
+
+    const built = await reporter.buildReport({ category: "ui.preview_check" });
+    assert.equal(builtEvents.length, 1);
+    assert.equal(builtEvents[0], built.report_id);
+  });
 });
