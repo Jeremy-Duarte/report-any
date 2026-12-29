@@ -10,7 +10,7 @@ import type { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { computeErrorFingerprint, type ReportV1 } from "@report-any/core";
 import { runCli } from "../src/bin.js";
-import { buildReplayPlan } from "../src/replay/synthetic-fixtures.js";
+import { buildReplayPlan, getSyntheticFixtureValue } from "../src/replay/synthetic-fixtures.js";
 import { createMemoryIo, loadExampleJson, withTempDir, writeJson } from "./test-helpers.js";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -798,6 +798,39 @@ describe("report-any replay", () => {
       });
     } finally {
       await cdp.close();
+    }
+  });
+
+  it("evaluates all key segments including camelCase boundaries in getSyntheticFixtureValue (F-17)", () => {
+    assert.equal(getSyntheticFixtureValue("bench.email_input"), "qa+user@example.invalid");
+    assert.equal(getSyntheticFixtureValue("userEmailInput"), "qa+user@example.invalid");
+    assert.equal(getSyntheticFixtureValue("bench.phone_field"), "0000000000");
+    assert.equal(getSyntheticFixtureValue("contact.tel_input"), "0000000000");
+    assert.equal(getSyntheticFixtureValue("billing:search_box"), "sample-query");
+    assert.equal(getSyntheticFixtureValue("auth.password_input"), "SyntheticTest!00");
+    assert.equal(getSyntheticFixtureValue("userPasswordField"), "SyntheticTest!00");
+    assert.equal(getSyntheticFixtureValue("auth.otp_input"), "000000");
+    assert.equal(getSyntheticFixtureValue("profile.website_url_input"), "https://example.invalid");
+    assert.equal(getSyntheticFixtureValue("checkout.birth_date_input"), "2026-01-15");
+    assert.equal(getSyntheticFixtureValue("checkout.card_holder_field"), "QA Synthetic User");
+    assert.equal(getSyntheticFixtureValue("cart.qty_input"), "1");
+    assert.equal(getSyntheticFixtureValue("orderQuantityField"), "1");
+    assert.equal(getSyntheticFixtureValue("checkout.price_input"), "1");
+
+    // Most specific (rightmost) segment wins over section prefixes.
+    assert.equal(getSyntheticFixtureValue("search.date_input"), "2026-01-15");
+    assert.equal(getSyntheticFixtureValue("email.confirm_code"), "000000");
+
+    // Explicit overrides still take precedence.
+    assert.equal(
+      getSyntheticFixtureValue("bench.email_input", { "bench.email_input": "custom@example.invalid" }),
+      "custom@example.invalid",
+    );
+
+    // Non-matching keys still return deterministic fixture-<hash6>.
+    for (const key of ["hotel.room_input", "shipping.notes_input", "account.description"]) {
+      assert.match(getSyntheticFixtureValue(key), /^fixture-[0-9a-f]{6}$/);
+      assert.equal(getSyntheticFixtureValue(key), getSyntheticFixtureValue(key));
     }
   });
 });
