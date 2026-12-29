@@ -43,16 +43,30 @@ export function createDefaultCliIo(): CliIo {
 }
 
 type CliOptionDef =
-  | { readonly type: "string"; readonly short?: string; readonly default?: string }
-  | { readonly type: "boolean"; readonly short?: string; readonly default?: boolean };
+  | {
+      readonly type: "string";
+      readonly short?: string;
+      readonly default?: string;
+      readonly multiple?: boolean;
+    }
+  | {
+      readonly type: "boolean";
+      readonly short?: string;
+      readonly default?: boolean;
+      readonly multiple?: boolean;
+    };
 
-type CliOptionValue<D extends CliOptionDef> = D["type"] extends "string"
-  ? D extends { readonly default: string }
-    ? string
-    : string | undefined
-  : D extends { readonly default: boolean }
-    ? boolean
-    : boolean | undefined;
+type CliOptionValue<D extends CliOptionDef> = D["multiple"] extends true
+  ? D["type"] extends "string"
+    ? string[] | undefined
+    : boolean[] | undefined
+  : D["type"] extends "string"
+    ? D extends { readonly default: string }
+      ? string
+      : string | undefined
+    : D extends { readonly default: boolean }
+      ? boolean
+      : boolean | undefined;
 
 export interface CliParseConfig<O extends Record<string, CliOptionDef>> {
   options: O;

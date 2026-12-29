@@ -33,6 +33,10 @@ const RULE_DESCRIPTIONS: Readonly<Record<string, { text: string; level: "error" 
     text: "Breadcrumb con target_source anonymous que reduce la reproducibilidad.",
     level: "warning",
   },
+  "non-report-json-hint": {
+    text: "Archivo JSON sin schema_version ni report_id; aislar o excluir con --exclude si es auxiliar.",
+    level: "note",
+  },
 };
 
 function toSarifUri(filePath: string, baseDir: string): string {

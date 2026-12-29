@@ -329,4 +329,84 @@ describe("report-any mcp (stdio read-only)", () => {
       assert.deepEqual(afterSnap, beforeSnap);
     });
   });
+
+  it("supports fail-closed default and opt-in exclude_patterns in audit_privacy_and_coverage (F-19)", async () => {
+    await withTempDir(async (root) => {
+      const reportsDir = join(root, "reports");
+      const projectDir = join(root, "project");
+      await mkdir(reportsDir, { recursive: true });
+      await mkdir(projectDir, { recursive: true });
+
+      const cleanReport = await loadExampleJson("valid-full.v1.json");
+      await writeJson(join(reportsDir, "clean.json"), cleanReport);
+      await writeJson(join(reportsDir, "bench.meta.json"), { stack: "react", ok: true });
+
+      const beforeSnap = await snapshotDir(root);
+      const client = new McpClient(reportsDir, projectDir);
+
+      try {
+        await client.request("initialize", {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "test-client", version: "1.0.0" },
+        });
+        client.notify("notifications/initialized");
+
+        // 1. Fail-closed default includes bench.meta.json and emits non-report-json-hint.
+        const defaultRes = await client.request("tools/call", {
+          name: "audit_privacy_and_coverage",
+          arguments: {},
+        });
+        const defaultParsed = JSON.parse(
+          (defaultRes.result as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as {
+          reports_files_scanned: number;
+          privacy_clean: boolean;
+          findings: Array<{ rule_id: string; severity: string; message: string }>;
+        };
+        assert.equal(defaultParsed.reports_files_scanned, 2);
+        assert.equal(defaultParsed.privacy_clean, false);
+        assert.ok(defaultParsed.findings.some((f) => f.rule_id === "schema-violation"));
+        const hint = defaultParsed.findings.find((f) => f.rule_id === "non-report-json-hint");
+        assert.ok(hint, "expected non-report-json-hint finding");
+        assert.ok(hint.message.includes("--exclude '*.meta.json'"));
+        assert.ok(hint.message.includes("exclude_patterns"));
+
+        // 2. Opt-in exclude_patterns skips matching auxiliary JSON files cleanly.
+        const exclRes = await client.request("tools/call", {
+          name: "audit_privacy_and_coverage",
+          arguments: { exclude_patterns: ["*.meta.json"] },
+        });
+        const exclParsed = JSON.parse(
+          (exclRes.result as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as {
+          reports_files_scanned: number;
+          privacy_clean: boolean;
+          findings: Array<{ rule_id: string }>;
+        };
+        assert.equal(exclParsed.reports_files_scanned, 1);
+        assert.equal(exclParsed.privacy_clean, true);
+        assert.deepEqual(exclParsed.findings, []);
+
+        // 3. Invalid exclude_patterns returns JSON-RPC INVALID_PARAMS (-32602).
+        const badEmpty = await client.request("tools/call", {
+          name: "audit_privacy_and_coverage",
+          arguments: { exclude_patterns: [""] },
+        });
+        assert.equal((badEmpty.error as { code: number }).code, -32602);
+
+        const badType = await client.request("tools/call", {
+          name: "audit_privacy_and_coverage",
+          arguments: { exclude_patterns: "*.meta.json" },
+        });
+        assert.equal((badType.error as { code: number }).code, -32602);
+      } finally {
+        const exitCode = await client.close();
+        assert.equal(exitCode, 0, client.getStderr());
+      }
+
+      const afterSnap = await snapshotDir(root);
+      assert.deepEqual(afterSnap, beforeSnap);
+    });
+  });
 });

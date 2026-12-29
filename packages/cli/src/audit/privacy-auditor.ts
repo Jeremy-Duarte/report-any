@@ -1,5 +1,5 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import {
   DefaultScrubberPlugin,
   isForbiddenKey,
@@ -171,6 +171,17 @@ export function auditReportPayload(
     });
   }
 
+  if (lacksReportIdentityFields(normalized)) {
+    findings.push({
+      rule_id: "non-report-json-hint",
+      category: "schema",
+      severity: "note",
+      message:
+        "El archivo JSON carece de schema_version/report_id de ReportV1. Si es un archivo auxiliar, aislalo fuera de --reports o usa --exclude '*.meta.json' (en MCP: exclude_patterns).",
+      file: fileLabel,
+    });
+  }
+
   // 4. Dry-run DefaultScrubberPlugin to detect residual PII/secrets/query params/amounts/salt.
   const scrubber = new DefaultScrubberPlugin();
   const scrubbed = scrubber.scrub(normalized);
@@ -264,12 +275,117 @@ async function collectJsonFiles(
   }
 }
 
+function lacksReportIdentityFields(normalized: unknown): boolean {
+  if (normalized === null || typeof normalized !== "object" || Array.isArray(normalized)) {
+    return true;
+  }
+  const obj = normalized as Record<string, unknown>;
+  const hasSchemaVersion =
+    typeof obj.schema_version === "string" && obj.schema_version.trim().length > 0;
+  const hasReportId = typeof obj.report_id === "string" && obj.report_id.trim().length > 0;
+  return !hasSchemaVersion || !hasReportId;
+}
+
+interface CompiledExcludePattern {
+  readonly regex: RegExp;
+  readonly matchBasename: boolean;
+}
+
+function normalizeGlobPattern(raw: string): string {
+  const posix = raw.trim().replace(/\\/g, "/");
+  return posix.replace(/^\.\//, "").replace(/\*{3,}/g, "**");
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let source = "^";
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i] ?? "";
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        if (pattern[i + 2] === "/") {
+          source += "(?:.*/)?";
+          i += 3;
+          continue;
+        }
+        source += ".*";
+        i += 2;
+        continue;
+      }
+      source += "[^/]*";
+      i += 1;
+      continue;
+    }
+    if (ch === "?") {
+      source += "[^/]";
+      i += 1;
+      continue;
+    }
+    source += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    i += 1;
+  }
+  source += "$";
+  return new RegExp(source);
+}
+
+function compileExcludePatterns(patterns: readonly string[] | undefined): CompiledExcludePattern[] {
+  if (!patterns || patterns.length === 0) {
+    return [];
+  }
+  const compiled: CompiledExcludePattern[] = [];
+  for (const raw of patterns) {
+    const normalized = normalizeGlobPattern(raw);
+    if (normalized.length === 0) {
+      continue;
+    }
+    compiled.push({
+      regex: globToRegExp(normalized),
+      matchBasename: !normalized.includes("/"),
+    });
+  }
+  return compiled;
+}
+
+function isExcludedReportFile(
+  fileRealPath: string,
+  scanRootReal: string,
+  compiled: readonly CompiledExcludePattern[],
+): boolean {
+  if (compiled.length === 0) {
+    return false;
+  }
+  const fileBase = basename(fileRealPath);
+  const relPosix = relative(scanRootReal, fileRealPath).split(sep).join("/");
+  for (const entry of compiled) {
+    if (entry.matchBasename) {
+      if (entry.regex.test(fileBase) || entry.regex.test(relPosix)) {
+        return true;
+      }
+    } else if (entry.regex.test(relPosix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function auditReportsPath(
   targetPath: string,
-  options: { confinedRootReal?: string } = {},
+  options: { confinedRootReal?: string; excludePatterns?: readonly string[] } = {},
 ): Promise<AuditReportsResult> {
-  const files: string[] = [];
-  await collectJsonFiles(targetPath, options.confinedRootReal, files);
+  const absTarget = resolve(targetPath);
+  const scanRootReal = await realpath(absTarget);
+  if (options.confinedRootReal !== undefined && !isSubpathInside(options.confinedRootReal, scanRootReal)) {
+    throw new Error(`Ruta fuera del directorio confinado: "${targetPath}"`);
+  }
+
+  const allFiles: string[] = [];
+  await collectJsonFiles(scanRootReal, options.confinedRootReal, allFiles);
+
+  const compiledExcludes = compileExcludePatterns(options.excludePatterns);
+  const files =
+    compiledExcludes.length === 0
+      ? allFiles
+      : allFiles.filter((file) => !isExcludedReportFile(file, scanRootReal, compiledExcludes));
 
   const findings: AuditFinding[] = [];
   const summaries: AuditedReportSummary[] = [];

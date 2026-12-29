@@ -53,6 +53,7 @@ export async function runAuditCommand(argv: readonly string[], io: CliIo): Promi
   const parsed = parseCliArgs(argv, {
     options: {
       reports: { type: "string" },
+      exclude: { type: "string", multiple: true },
       ui: { type: "string" },
       allowlist: { type: "string" },
       "min-coverage": { type: "string" },
@@ -68,11 +69,20 @@ export async function runAuditCommand(argv: readonly string[], io: CliIo): Promi
     throw new CliError(`Formato invalido "${format}". Usa human, json o sarif.`, EXIT_ERROR);
   }
 
+  const rawExcludes = parsed.values.exclude ?? [];
+  const excludePatterns: string[] = [];
+  for (const pattern of rawExcludes) {
+    if (pattern.trim().length === 0) {
+      throw new CliError("Flag --exclude requiere un patron glob no vacio.", EXIT_ERROR);
+    }
+    excludePatterns.push(pattern);
+  }
+
   const reportsArg = parsed.values.reports;
   const uiArg = parsed.values.ui;
   if (!reportsArg && !uiArg) {
     throw new CliError(
-      "Uso: report-any audit [--reports <path>] [--ui <path>] [--allowlist <file>] [--min-coverage <pct>] [--format human|json|sarif] [--fail-on-warning]",
+      "Uso: report-any audit [--reports <path>] [--exclude <glob>]... [--ui <path>] [--allowlist <file>] [--min-coverage <pct>] [--format human|json|sarif] [--fail-on-warning]",
       EXIT_ERROR,
     );
   }
@@ -90,7 +100,10 @@ export async function runAuditCommand(argv: readonly string[], io: CliIo): Promi
 
   try {
     if (reportsArg) {
-      const reportRes = await auditReportsPath(resolve(io.cwd, reportsArg));
+      const reportRes = await auditReportsPath(
+        resolve(io.cwd, reportsArg),
+        excludePatterns.length > 0 ? { excludePatterns } : {},
+      );
       reportsFilesScanned = reportRes.files_scanned;
       findings.push(...reportRes.findings);
     }
@@ -109,7 +122,7 @@ export async function runAuditCommand(argv: readonly string[], io: CliIo): Promi
   }
 
   const hasPrivacyOrSchemaError = findings.some(
-    (f) => f.category === "privacy" || f.category === "schema",
+    (f) => (f.category === "privacy" || f.category === "schema") && f.severity === "error",
   );
   const coverageBelowMin =
     minCoverage !== undefined && uiResult !== null && uiResult.coverage_pct < minCoverage;

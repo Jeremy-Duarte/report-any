@@ -28,7 +28,7 @@
 - `report-any init [--dir <path>] [--dry-run] [--yes]`
 - `report-any inspect <file> [--format human|json] [--strict]` (exit 0/1/2)
 - `report-any send <file> --endpoint <url> [--hmac-secret-env <VAR>] [--key-id <id>] [--naming-convention snake_case|camelCase] [--timeout-ms <ms>] [--dry-run]`
-- `report-any audit [--reports <path>] [--ui <path>] [--allowlist <file>] [--min-coverage <pct>] [--format human|json|sarif] [--fail-on-warning]` (exit 0/1/2/3)
+- `report-any audit [--reports <path>] [--exclude <glob>]... [--ui <path>] [--allowlist <file>] [--min-coverage <pct>] [--format human|json|sarif] [--fail-on-warning]` (exit 0/1/2/3)
 - `report-any export-test <report-file> --framework playwright|cypress [--base-url <url>] [--out <file>] [--fixtures <json>] [--route-params <k=v,...>] [--mode regression|repro] [--strict-locators]`
 - `report-any replay <report-file> --base-url <url> [--driver dry-run|cdp|playwright] [--fixtures <json>] [--route-params <k=v,...>] [--cdp-url <url>] [--headed] [--slow-mo <ms>] [--timeout-ms <ms>] [--expect-error]`
 - `report-any mcp [--reports-dir <path>] [--project-dir <path>]`
