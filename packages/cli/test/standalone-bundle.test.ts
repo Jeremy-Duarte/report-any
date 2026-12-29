@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cp, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, stat, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
-import { CLI_DIST_DIR, SCHEMA_EXAMPLES_DIR, withTempDir } from "./test-helpers.js";
+import { CLI_DIST_DIR, REPO_ROOT, SCHEMA_EXAMPLES_DIR, withTempDir } from "./test-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -88,6 +89,66 @@ describe("standalone CLI bundle (zero node_modules)", () => {
       assert.ok(responses[0]?.result.contents[0]?.text.includes("draft/2020-12/schema"));
       assert.ok(responses[1]?.result.contents[0]?.text.includes("DefaultScrubberPlugin"));
       assert.ok(responses[2]?.result.contents[0]?.text.includes("Key-Only"));
+    });
+  });
+
+  it("loads @report-any/core and @report-any/frame from ESM and real CommonJS under Node 26 (F-09)", async () => {
+    const coreEsm = await import("@report-any/core");
+    assert.equal(typeof coreEsm.createReporter, "function");
+    assert.equal(typeof coreEsm.DefaultScrubberPlugin, "function");
+
+    const req = createRequire(import.meta.url);
+    const coreCjs = req("@report-any/core") as typeof coreEsm;
+    assert.equal(typeof coreCjs.createReporter, "function");
+    assert.equal(typeof coreCjs.DefaultScrubberPlugin, "function");
+
+    await withTempDir(async (tempDir) => {
+      const scopeDir = join(tempDir, "node_modules", "@report-any");
+      await mkdir(scopeDir, { recursive: true });
+      await symlink(join(REPO_ROOT, "packages", "core"), join(scopeDir, "core"));
+      await symlink(join(REPO_ROOT, "packages", "frame"), join(scopeDir, "frame"));
+
+      const cjsCheck = join(tempDir, "check.cjs");
+      await writeFile(
+        cjsCheck,
+        [
+          'const assert = require("node:assert/strict");',
+          'const core = require("@report-any/core");',
+          'const frame = require("@report-any/frame");',
+          'const frameReg = require("@report-any/frame/register");',
+          'assert.equal(typeof core.createReporter, "function");',
+          'assert.equal(typeof core.DefaultScrubberPlugin, "function");',
+          'assert.equal(typeof frame.FrameController, "function");',
+          'assert.equal(typeof frame.defineReportAnyFrame, "function");',
+          'assert.equal(typeof frameReg.defineReportAnyFrame, "function");',
+          'console.log("CJS OK");',
+        ].join("\n"),
+        "utf8",
+      );
+
+      const esmCheck = join(tempDir, "check.mjs");
+      await writeFile(
+        esmCheck,
+        [
+          'import assert from "node:assert/strict";',
+          'import * as core from "@report-any/core";',
+          'import * as frame from "@report-any/frame";',
+          'import * as frameReg from "@report-any/frame/register";',
+          'assert.equal(typeof core.createReporter, "function");',
+          'assert.equal(typeof core.DefaultScrubberPlugin, "function");',
+          'assert.equal(typeof frame.FrameController, "function");',
+          'assert.equal(typeof frame.defineReportAnyFrame, "function");',
+          'assert.equal(typeof frameReg.defineReportAnyFrame, "function");',
+          'console.log("ESM OK");',
+        ].join("\n"),
+        "utf8",
+      );
+
+      const cjsRes = await execFileAsync(process.execPath, [cjsCheck], { cwd: tempDir });
+      assert.equal(cjsRes.stdout.trim(), "CJS OK");
+
+      const esmRes = await execFileAsync(process.execPath, [esmCheck], { cwd: tempDir });
+      assert.equal(esmRes.stdout.trim(), "ESM OK");
     });
   });
 });
