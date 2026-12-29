@@ -24,7 +24,7 @@ Los recorders nunca acceden ni leen:
 
 ### Sanitización de rutas y red
 
-- `sanitizeRoute(rawUrl, routePatterns)` elimina `origin`, credenciales `user:pass@`, query string (`?...`) y fragmento (`#...`), aplica `route_patterns` declarados y parametriza segmentos no cubiertos (`:uuid`, `:id`, `:hash`, `:token`, `:email`). Si el resultado no cumple `ParameterizedRoute`, retorna `"/:redacted_route"`.
+- `sanitizeRoute(rawUrl, routePatterns)` elimina `origin`, credenciales `user:pass@`, query string (`?...`) y fragmentos planos (`#anchor`, `#access_token=...`); para rutas hash de SPA (`#/...` o `#!/...`) extrae y parametriza el camino resultante en una `ParameterizedRoute` válida sin `#`. Aplica `route_patterns` declarados y parametriza segmentos no cubiertos (`:uuid`, `:id`, `:hash`, `:token`, `:email`). Si el resultado no cumple `ParameterizedRoute`, retorna `"/:redacted_route"`.
 - `NetworkMetaRecorder` registra únicamente `http_method`, `route` sanitizada, `http_status` y `duration_ms`. Nunca lee cabeceras, cookies, query strings ni cuerpos de request/response.
 
 ## 2. Capa 2 — Doble `DefaultScrubberPlugin` v`1.0.0` (fail-closed)

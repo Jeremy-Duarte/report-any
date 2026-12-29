@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { PARAMETERIZED_ROUTE_RE } from "../src/privacy/invariants.js";
 import { resolveTargetKey } from "../src/privacy/key-resolver.js";
 import { sanitizeRoute } from "../src/privacy/route-sanitizer.js";
 import type { KeyResolverElement } from "../src/types.js";
@@ -223,5 +224,32 @@ describe("sanitizeRoute", () => {
   it("returns /:redacted_route when sanitized output fails ParameterizedRoute constraints", () => {
     const overlyLong = `/${Array.from({ length: 60 }, (_, i) => `segment${i}`).join("/")}`;
     assert.equal(sanitizeRoute(overlyLong), "/:redacted_route");
+  });
+
+  it("preserves SPA hash routes as valid ParameterizedRoute values while stripping plain fragments (F-16)", () => {
+    const cases: Array<[string, string]> = [
+      ["#/active", "/active"],
+      ["https://app.example.com/#/completed", "/completed"],
+      ["https://app.example.com/#/users/42?token=secret#top", "/users/:id"],
+      ["https://app.example.com/#/", "/"],
+      ["file:///home/alice/app/index.html#/orders/99?pin=1234", "/orders/:id"],
+      ["#!/settings/42", "/settings/:id"],
+      ["https://app.example.com/#access_token=secret123", "/"],
+    ];
+
+    for (const [raw, expected] of cases) {
+      const sanitized = sanitizeRoute(raw);
+      assert.equal(sanitized, expected, `unexpected sanitizeRoute(${raw})`);
+      assert.equal(
+        PARAMETERIZED_ROUTE_RE.test(sanitized),
+        true,
+        `expected "${sanitized}" to match ParameterizedRoute`,
+      );
+    }
+
+    assert.equal(
+      sanitizeRoute("#/orders/99/pay?debug=1", ["/orders/:orderId/pay"]),
+      "/orders/:orderId/pay",
+    );
   });
 });

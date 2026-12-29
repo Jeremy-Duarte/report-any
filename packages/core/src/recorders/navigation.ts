@@ -1,6 +1,7 @@
 import { SEMANTIC_KEY_RE } from "../privacy/invariants.js";
 import type {
   HistoryLike,
+  LocationLike,
   NavigationRecorderOptions,
   NavigationTargetLike,
   ParameterizedRoute,
@@ -33,15 +34,25 @@ function resolveDefaultTarget(): NavigationTargetLike | undefined {
   return undefined;
 }
 
+function readLocationUrl(location: LocationLike): string {
+  if (typeof location.href === "string" && location.href.length > 0) {
+    return location.href;
+  }
+  return `${location.pathname}${location.hash ?? ""}`;
+}
+
 function extractUrlArg(url: string | URL | null | undefined, target: NavigationTargetLike): string {
   if (typeof url === "string") {
+    if (url.startsWith("#") && !url.startsWith("#/") && !url.startsWith("#!/")) {
+      return target.location ? target.location.pathname : "/";
+    }
     return url;
   }
   if (url instanceof URL) {
     return url.href;
   }
   if (target.location) {
-    return target.location.href ?? target.location.pathname;
+    return readLocationUrl(target.location);
   }
   return "/";
 }
@@ -56,6 +67,7 @@ export class NavigationRecorder implements RecorderPlugin {
   private activeHistory: HistoryLike | null = null;
   private originalPushState: HistoryLike["pushState"] | null = null;
   private originalReplaceState: HistoryLike["replaceState"] | null = null;
+  private lastRoute: ParameterizedRoute | null = null;
 
   constructor(options: NavigationRecorderOptions = {}) {
     this.explicitTarget = options.target;
@@ -67,6 +79,10 @@ export class NavigationRecorder implements RecorderPlugin {
       return null;
     }
     const route = this.ctx.sanitizeRoute(rawUrl);
+    if (route === this.lastRoute) {
+      return route;
+    }
+    this.lastRoute = route;
     this.ctx.record({
       type: "navigation",
       action: "route.change",
@@ -82,6 +98,7 @@ export class NavigationRecorder implements RecorderPlugin {
       return;
     }
     this.ctx = ctx;
+    this.lastRoute = null;
 
     const target = this.explicitTarget ?? resolveDefaultTarget();
     if (!target) {
@@ -91,9 +108,7 @@ export class NavigationRecorder implements RecorderPlugin {
     this.activeTarget = target;
 
     const onPopOrHash = () => {
-      const currentRaw = target.location
-        ? (target.location.href ?? target.location.pathname)
-        : "/";
+      const currentRaw = target.location ? readLocationUrl(target.location) : "/";
       this.recordRoute(currentRaw);
     };
     this.onPopOrHash = onPopOrHash;
@@ -122,7 +137,7 @@ export class NavigationRecorder implements RecorderPlugin {
     }
 
     if (this.recordInitial && target.location) {
-      this.recordRoute(target.location.href ?? target.location.pathname);
+      this.recordRoute(readLocationUrl(target.location));
     }
   }
 
@@ -150,6 +165,7 @@ export class NavigationRecorder implements RecorderPlugin {
     this.activeHistory = null;
     this.onPopOrHash = null;
     this.activeTarget = null;
+    this.lastRoute = null;
     this.ctx = null;
   }
 }

@@ -532,6 +532,7 @@ export interface HistoryLike {
 export interface LocationLike {
   readonly pathname: string;
   readonly href?: string;
+  readonly hash?: string;
 }
 
 export interface NavigationTargetLike {
