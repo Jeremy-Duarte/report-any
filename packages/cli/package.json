@@ -1,0 +1,27 @@
+{
+  "name": "@report-any/cli",
+  "version": "0.1.0",
+  "description": "Zero-dependency CLI and strictly read-only stdio MCP server for report-any.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@report-any/core": "workspace:*"
+  },
+  "bin": {
+    "report-any": "./dist/src/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  }
+}
