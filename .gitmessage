@@ -1,0 +1,15 @@
+<tipo>(<modulo>): <descripcion corta en imperativo, max 72 chars>
+
+- que cambio
+- decisiones tecnicas relevantes
+- pruebas o evidencia ejecutada
+
+Refs: #<issue> | Spec: <FR/NFR/ADR>
+
+# Reglas (ver COMMIT.md):
+# - Tipos permitidos: feat, fix, perf, docs, refactor, test, chore, build, ci
+# - Modulos permitidos: schema, core, frame, cli, mcp, privacy, replay, audit, docs, skills, ci, repo
+# - Encabezado en espanol, en minusculas (salvo siglas permitidas), sin punto final, <= 72 chars
+# - Linea 2 obligatoriamente en blanco
+# - Cuerpo obligatorio con al menos una vineta (- ...)
+# - Prohibido Co-authored-by
