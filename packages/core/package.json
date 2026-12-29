@@ -10,7 +10,8 @@
   },
   "dependencies": {},
   "files": [
-    "dist"
+    "dist/src/**/*.js",
+    "dist/src/**/*.d.ts"
   ],
   "types": "./dist/src/index.d.ts",
   "exports": {

@@ -1,13 +1,111 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { cp, mkdir, stat, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { CLI_DIST_DIR, REPO_ROOT, SCHEMA_EXAMPLES_DIR, withTempDir } from "./test-helpers.js";
 
 const execFileAsync = promisify(execFile);
+
+function readTarString(header: Buffer, start: number, length: number): string {
+  const slice = header.subarray(start, start + length);
+  const zeroIdx = slice.indexOf(0);
+  const end = zeroIdx === -1 ? slice.length : zeroIdx;
+  return slice.subarray(0, end).toString("utf8");
+}
+
+function parsePaxPath(data: Buffer): string | null {
+  const text = data.toString("utf8");
+  let offset = 0;
+  while (offset < text.length) {
+    const spaceIdx = text.indexOf(" ", offset);
+    if (spaceIdx === -1) break;
+    const len = Number.parseInt(text.slice(offset, spaceIdx), 10);
+    if (!Number.isFinite(len) || len <= 0) break;
+    const record = text.slice(spaceIdx + 1, offset + len - 1);
+    if (record.startsWith("path=")) {
+      return record.slice("path=".length);
+    }
+    offset += len;
+  }
+  return null;
+}
+
+async function listTarGzEntries(tgzPath: string): Promise<string[]> {
+  const tarBuf = gunzipSync(await readFile(tgzPath));
+  const entries: string[] = [];
+  let offset = 0;
+  let pendingLongName: string | null = null;
+  let pendingPaxPath: string | null = null;
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) {
+      break;
+    }
+
+    const rawName = readTarString(header, 0, 100);
+    const sizeText = readTarString(header, 124, 12).trim();
+    const size = sizeText.length > 0 ? Number.parseInt(sizeText, 8) : 0;
+    const typeFlag = readTarString(header, 156, 1);
+    const prefix = readTarString(header, 345, 155);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    const paddedSize = Math.ceil(size / 512) * 512;
+
+    if (typeFlag === "L") {
+      pendingLongName = tarBuf.subarray(dataStart, dataEnd).toString("utf8").replace(/\0+$/, "");
+    } else if (typeFlag === "x") {
+      pendingPaxPath = parsePaxPath(tarBuf.subarray(dataStart, dataEnd));
+    } else {
+      const fullName =
+        pendingPaxPath ?? pendingLongName ?? (prefix.length > 0 ? `${prefix}/${rawName}` : rawName);
+      pendingLongName = null;
+      pendingPaxPath = null;
+      if (typeFlag !== "5" && fullName.length > 0) {
+        entries.push(fullName.replace(/^\.\//, "").replace(/^package\//, ""));
+      }
+    }
+
+    offset = dataStart + paddedSize;
+  }
+
+  return entries;
+}
+
+function collectPackageTargets(pkg: {
+  exports?: Record<string, string | Record<string, string>>;
+  bin?: string | Record<string, string>;
+}): string[] {
+  const targets: string[] = [];
+  if (pkg.exports) {
+    for (const val of Object.values(pkg.exports)) {
+      if (typeof val === "string") {
+        targets.push(val.replace(/^\.\//, ""));
+      } else if (val && typeof val === "object") {
+        for (const subVal of Object.values(val)) {
+          if (typeof subVal === "string") {
+            targets.push(subVal.replace(/^\.\//, ""));
+          }
+        }
+      }
+    }
+  }
+  if (typeof pkg.bin === "string") {
+    targets.push(pkg.bin.replace(/^\.\//, ""));
+  } else if (pkg.bin && typeof pkg.bin === "object") {
+    for (const val of Object.values(pkg.bin)) {
+      if (typeof val === "string") {
+        targets.push(val.replace(/^\.\//, ""));
+      }
+    }
+  }
+  return Array.from(new Set(targets));
+}
 
 describe("standalone CLI bundle (zero node_modules)", () => {
   it("runs inspect, audit SARIF, and MCP resources from isolated copied dist/ without node_modules", async () => {
@@ -149,6 +247,61 @@ describe("standalone CLI bundle (zero node_modules)", () => {
 
       const esmRes = await execFileAsync(process.execPath, [esmCheck], { cwd: tempDir });
       assert.equal(esmRes.stdout.trim(), "ESM OK");
+    });
+  });
+
+  it("packs clean tarballs for core, frame, and cli without dist/test, tsbuildinfo, or maps (F-11)", async () => {
+    const nodeBinDir = dirname(process.execPath);
+    const siblingPnpm = join(nodeBinDir, "pnpm");
+    const pnpmBin = existsSync(siblingPnpm) ? siblingPnpm : "pnpm";
+    const env = { ...process.env, PATH: `${nodeBinDir}:${process.env.PATH ?? ""}` };
+
+    await withTempDir(async (packRoot) => {
+      for (const pkgName of ["core", "frame", "cli"] as const) {
+        const pkgDir = join(REPO_ROOT, "packages", pkgName);
+        const packDir = join(packRoot, pkgName);
+        await mkdir(packDir, { recursive: true });
+
+        await execFileAsync(pnpmBin, ["pack", "--pack-destination", packDir], {
+          cwd: pkgDir,
+          env,
+        });
+
+        const tgzFiles = (await readdir(packDir)).filter((f) => f.endsWith(".tgz"));
+        assert.equal(tgzFiles.length, 1, `Expected 1 tarball for ${pkgName}, got ${tgzFiles.length}`);
+
+        const entries = await listTarGzEntries(join(packDir, tgzFiles[0]!));
+        const entrySet = new Set(entries);
+
+        const testEntries = entries.filter((e) => /(?:^|\/)dist\/test\//.test(e));
+        const tsbuildinfoEntries = entries.filter((e) => e.endsWith(".tsbuildinfo"));
+        const mapEntries = entries.filter((e) => e.endsWith(".map"));
+
+        assert.deepEqual(testEntries, [], `${pkgName} tarball must not contain dist/test/`);
+        assert.deepEqual(tsbuildinfoEntries, [], `${pkgName} tarball must not contain .tsbuildinfo`);
+        assert.deepEqual(mapEntries, [], `${pkgName} tarball must not contain .map files`);
+
+        const pkgJson = JSON.parse(await readFile(join(pkgDir, "package.json"), "utf8")) as {
+          exports?: Record<string, string | Record<string, string>>;
+          bin?: string | Record<string, string>;
+        };
+        for (const target of collectPackageTargets(pkgJson)) {
+          assert.ok(entrySet.has(target), `${pkgName} tarball missing declared target: ${target}`);
+        }
+
+        if (pkgName === "cli") {
+          for (const required of [
+            "dist/src/bin.js",
+            "dist/internal-core/index.js",
+            "dist/assets/report.v1.json",
+            "dist/assets/llms.txt",
+            "dist/assets/docs/privacy-model.md",
+            "dist/assets/docs/integration-guide.md",
+          ]) {
+            assert.ok(entrySet.has(required), `cli tarball missing required runtime file: ${required}`);
+          }
+        }
+      }
     });
   });
 });

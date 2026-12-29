@@ -15,7 +15,11 @@
     "report-any": "./dist/src/bin.js"
   },
   "files": [
-    "dist"
+    "dist/src/**/*.js",
+    "dist/src/**/*.d.ts",
+    "dist/internal-core/**/*.js",
+    "dist/internal-core/**/*.d.ts",
+    "dist/assets/**/*"
   ],
   "types": "./dist/src/index.d.ts",
   "exports": {
