@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -b --pretty false",
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/bundle-cli-internal.mjs",
     "test": "node --test packages/*/dist/test/*.test.js",
     "verify:zero-deps": "node scripts/verify-zero-deps.mjs",
     "verify:schema": "node scripts/verify-schema.mjs",

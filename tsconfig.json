@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "./packages/core" },
-    { "path": "./packages/frame" }
+    { "path": "./packages/frame" },
+    { "path": "./packages/cli" }
   ]
 }
