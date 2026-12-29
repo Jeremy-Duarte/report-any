@@ -1,0 +1,22 @@
+{
+  "name": "@report-any/core",
+  "version": "0.1.0",
+  "description": "Headless, zero-dependency, privacy-first (Key-Only) core engine for report-any.",
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "dependencies": {},
+  "files": [
+    "dist"
+  ],
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  }
+}
