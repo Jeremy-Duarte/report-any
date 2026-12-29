@@ -79,7 +79,7 @@ export class HttpWebhookTransport implements TransportAdapter {
   private readonly serialization: SerializationOptions;
   private readonly timeoutMs: number;
   private readonly extraHeaders: Readonly<Record<string, string>>;
-  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly customFetch: typeof globalThis.fetch | undefined;
   private readonly now: () => number;
 
   constructor(config: HttpWebhookTransportConfig) {
@@ -104,11 +104,17 @@ export class HttpWebhookTransport implements TransportAdapter {
     }
     this.extraHeaders = sanitizedHeaders;
 
-    const resolvedFetch = config.fetch ?? globalThis.fetch;
-    if (typeof resolvedFetch !== "function") {
-      throw new Error("HttpWebhookTransport requires a fetch implementation");
+    if (config.fetch !== undefined) {
+      if (typeof config.fetch !== "function") {
+        throw new Error("HttpWebhookTransport requires a fetch implementation");
+      }
+      this.customFetch = config.fetch === globalThis.fetch ? undefined : config.fetch;
+    } else {
+      if (typeof globalThis.fetch !== "function") {
+        throw new Error("HttpWebhookTransport requires a fetch implementation");
+      }
+      this.customFetch = undefined;
     }
-    this.fetchImpl = resolvedFetch;
     this.now = config.now ?? (() => Date.now());
   }
 
@@ -171,12 +177,22 @@ export class HttpWebhookTransport implements TransportAdapter {
     }
 
     try {
-      const response = await this.fetchImpl(this.endpoint, {
+      const requestInit: RequestInit = {
         method: "POST",
         headers,
         body: rawBody,
         signal: controller.signal,
-      });
+      };
+      let response: Response;
+      if (this.customFetch !== undefined) {
+        const fetchFn = this.customFetch;
+        response = await fetchFn(this.endpoint, requestInit);
+      } else {
+        if (typeof globalThis.fetch !== "function") {
+          throw new Error("HttpWebhookTransport requires a fetch implementation");
+        }
+        response = await globalThis.fetch(this.endpoint, requestInit);
+      }
 
       if (!response.ok) {
         return {

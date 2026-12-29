@@ -15,6 +15,7 @@ export {
   hexToBytes,
   sha256Hex,
   hmacSha256Hex,
+  timingSafeEqualBytes,
   timingSafeEqualHex,
   signWebhookPayload,
 } from "./crypto/hmac.js";
